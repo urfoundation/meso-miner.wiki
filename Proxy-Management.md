@@ -77,7 +77,6 @@ docker exec -it urfix urnet-tools proxy remove-dead
 > 
 > The tool will prompt you separately for each category, allowing you to selectively remove dead proxies while keeping inactive ones (in case they are just suffering a temporary network blip), or wipe all failing proxies at once.
 > 
-
 > [!TIP]
 > **As of v30.8**, proxies that fail continuously are automatically cleaned up. File-sourced proxies that fail for 14 days are dropped from the active pool (persisted across reboots). URL-sourced proxies are cleaned up after 65 minutes of uptime. You no longer need to manually remove long-dead proxies — the provider handles it. Use `proxy remove-dead` for immediate cleanup of known-bad entries.
 
@@ -119,6 +118,9 @@ Active exclusion patterns also appear in `urnet-tools summary` under **URL Sourc
 Since `v3.23.0-fix.30.4`, operators can enforce a hard ceiling on running proxies without restarting the provider or wiping configuration files:
 
 ```sh
+# Report the cap in force, the configured pool and what the cap holds back
+urnet-tools proxy trim
+
 # Preview which proxies would be shed without making changes
 urnet-tools proxy trim 500 --preview
 
@@ -128,6 +130,8 @@ urnet-tools proxy trim 500
 # Remove the trim cap
 urnet-tools proxy trim off
 ```
+
+With no argument the command is read-only and prints the effective cap, where it came from (operator, OOM or thrash), the configured pool size before the cap, how many proxies the cap is holding back, and the live up/connecting/dropped/dead counts. `urnet-tools status` shows the same as a `trim` row on its live block whenever a cap applies, so a capped node does not read as a small one.
 
 ### 🐳 Docker (Host-Side)
 ```sh
