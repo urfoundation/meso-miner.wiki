@@ -12,7 +12,7 @@ This page keeps the copy-paste Docker examples from the README in one place. Use
 Install `urnet-docker` once on the host (SHA-256 verified against the release API):
 
 ```sh
-curl -fSsL https://raw.githubusercontent.com/full-bars/meso-miner/refs/heads/main/scripts/install-urnet-docker.sh | sh
+curl -fSsL https://raw.githubusercontent.com/urfoundation/meso-miner/refs/heads/main/scripts/install-urnet-docker.sh | sh
 # installs /usr/local/bin/urnet-docker (or ~/.local/bin when not root)
 ```
 
@@ -49,14 +49,36 @@ urnet-docker logs --unit urfix 100              # stream logs (RAMLOGS-aware)
 Primary image:
 
 ```text
-ghcr.io/full-bars/meso-miner:latest
+ghcr.io/urfoundation/meso-miner:latest
 ```
 
 ## 🔑 Persistent JWT
 
-The JWT is stored inside the container at `/root/.urnetwork/jwt`. Without a persistent volume, every container restart wipes it and forces re-authentication using the original auth code, which is single-use and will fail on the second attempt.
+The JWT is stored inside the container at `/root/.urnetwork/jwt`. Restarting the same container keeps its writable layer; removing or recreating the container loses the JWT unless `/root/.urnetwork` is mounted.
 
-All examples below mount a config volume at `/root/.urnetwork`. With this volume in place, the startup script detects the existing JWT and skips authentication on later starts. Auth codes are only consumed once: on first run or after manually removing the config volume.
+All examples below mount a config volume at `/root/.urnetwork`. Stable and JWT modes reuse a valid stored JWT on later starts. Nightly mode currently removes the stored JWT before its password-login flow, so it does not reuse that session at container start. Auth codes in JWT mode are single-use, so keep the state volume and provide a code only on first run or after removing it.
+
+## 🚦 Startup Checks and Debug Output
+
+**Proxy loading checks `/app/proxy.txt`.** Startup logs `[INFO] Checking proxy configuration`, then either `[INFO] proxy.txt found; adding proxy` or `[INFO] No proxy.txt found; skipping proxy`.
+
+The current startup script removes `~/.urnetwork/proxy` before checking for the mounted file. Without `/app/proxy.txt`, the saved file-proxy configuration is cleared rather than kept. Mount a current proxy list at `/app/proxy.txt` when using file-based proxies.
+
+**Do not use `DEBUG=true` with real login credentials.** The password-login path prints `USER_AUTH`, `PASSWORD` and `AUTH_OUTPUT` to the container log. The current startup script does not redact those values.
+
+**The IP checker reports the shell pipeline result.** With `ENABLE_IP_CHECKER=true`, the startup script runs the external checker and logs:
+
+```text
+[INFO] Checking current public IP...
+[INFO] IP checker script ran successfully
+[WARN] Could not fetch or execute IP checker script
+```
+
+The success or warning does not separately prove whether the download succeeded. The current `curl | sh` pipeline can report success when the download fails but the shell exits successfully.
+
+**Nightly startup checks the binary before custom network selection.** With `BUILD=nightly`, the update check runs before the custom network selector because a fresh image may not yet contain the nightly provider binary for its architecture.
+
+For the exact startup log messages, see [Log Message Reference](/urfoundation/meso-miner/blob/main/LOG_REFERENCE.md).
 
 ## 🏃 Docker Run - GHCR
 
@@ -71,7 +93,7 @@ docker run -d --name urfix \
   -e PROXY_URL='https://example.com/your-proxy-list.txt' \
   -e URNETWORK_PROXY_BENCHMARK=true \
   -e URNETWORK_PROXY_BENCHMARK_ENDPOINT=connect.bringyour.com:443 \
-  ghcr.io/full-bars/meso-miner:latest
+  ghcr.io/urfoundation/meso-miner:latest
 ```
 
 | Env var | Purpose |
@@ -99,7 +121,7 @@ docker run -d \
   -e HOST_HOSTNAME=$(hostname) \
   -v urfix_config:/root/.urnetwork \
   -v /path/to/proxy.txt:/app/proxy.txt \
-  ghcr.io/full-bars/meso-miner:latest AUTH_CODE_HERE
+  ghcr.io/urfoundation/meso-miner:latest AUTH_CODE_HERE
 ```
 
 Replace `AUTH_CODE_HERE` with your token from [ur.io](https://ur.io). Auth codes are single-use; the token is saved to the `urfix_config` volume on first run and reused on later starts.
@@ -135,7 +157,7 @@ docker run -d \
   -e HOST_HOSTNAME=$(hostname) \
   -v urfix_config:/root/.urnetwork \
   -v /path/to/proxy.txt:/app/proxy.txt \
-  ghcr.io/full-bars/meso-miner:latest
+  ghcr.io/urfoundation/meso-miner:latest
 ```
 
 ## 🏃 Docker Run - Docker Hub
@@ -159,7 +181,7 @@ docker run -d \
   -e HOST_HOSTNAME=$(hostname) \
   -v urfix_config:/root/.urnetwork \
   -v /path/to/proxy.txt:/app/proxy.txt \
-  ghcr.io/full-bars/meso-miner:latest AUTH_CODE_HERE
+  ghcr.io/urfoundation/meso-miner:latest AUTH_CODE_HERE
 ```
 
 Alternative method:
@@ -187,7 +209,7 @@ docker run -d \
   -e HOST_HOSTNAME=$(hostname) \
   -v urfix_config:/root/.urnetwork \
   -v /path/to/proxy.txt:/app/proxy.txt \
-  ghcr.io/full-bars/meso-miner:latest
+  ghcr.io/urfoundation/meso-miner:latest
 ```
 
 ## 🐙 Docker Compose
@@ -201,7 +223,7 @@ For 3, 5, or 10 nodes in one Compose file, use the [Multi-Container Scaling](/ur
 ```yaml
 services:
   urnetwork:
-    image: ghcr.io/full-bars/meso-miner:latest
+    image: ghcr.io/urfoundation/meso-miner:latest
     container_name: urfix
     restart: unless-stopped
     pull_policy: always
@@ -242,7 +264,7 @@ docker compose up -d
 ```yaml
 services:
   urnetwork:
-    image: ghcr.io/full-bars/meso-miner:latest
+    image: ghcr.io/urfoundation/meso-miner:latest
     container_name: urfix
     restart: unless-stopped
     pull_policy: always
@@ -278,7 +300,7 @@ Setting `URNETWORK_RAMLOGS=1` redirects provider logs to `/dev/shm/urnetwork.log
 > **Live Monitoring (RAMLOGS)**
 > If you have `URNETWORK_RAMLOGS=1` enabled, your logs are stored in high-speed memory instead of standard output. Use this command to live-tail them:
 > ```bash
-> docker exec -it <container_name> tail -f /dev/shm/urnetwork.log
+> docker exec -it <container_name> tail -F /dev/shm/urnetwork.log
 > ```
 
 > [!NOTE]
@@ -304,13 +326,13 @@ docker run -d \
   -v urfix_vnstat:/var/lib/vnstat \
   -v /path/to/proxy.txt:/app/proxy.txt \
   -p 9001:8080 \
-  ghcr.io/full-bars/meso-miner:latest YOUR_AUTH_CODE
+  ghcr.io/urfoundation/meso-miner:latest YOUR_AUTH_CODE
 ```
 
 View logs live:
 
 ```bash
-docker exec -it urfix tail -f /dev/shm/urnetwork.log
+docker exec -it urfix tail -F /dev/shm/urnetwork.log
 ```
 
 RAM logs are capped at 1MB with automatic rotation and are lost when the container restarts.
@@ -325,7 +347,7 @@ docker exec -it <container> provider proxy summary
 
 ## ♻️ Hot-Restart
 
-Client JWTs are reused across restarts by default (no env var needed since v3.23.0-fix.26). The write path has been un-gated since v25.15, so JWTs were already being saved on every auth cycle — now the read path follows suit. What is stored, how to inspect it, and what mints a new identity: [Hot-Restart.md](/urfoundation/meso-miner/wiki/Hot-Restart).
+Client JWTs are reused across restarts by default (no env var needed since v3.23.0-fix.26). The write path has been un-gated since v25.15, so JWTs were already being saved on every auth cycle, and the read path now follows suit. What is stored, how to inspect it, and what mints a new identity: [Hot-Restart.md](/urfoundation/meso-miner/wiki/Hot-Restart).
 
 **Disabling:**
 ```bash
@@ -341,7 +363,7 @@ docker run -d \
   -v urfix_config:/root/.urnetwork \
   -v urfix_vnstat:/var/lib/vnstat \
   -v /path/to/proxy.txt:/app/proxy.txt \
-  ghcr.io/full-bars/meso-miner:latest YOUR_AUTH_CODE
+  ghcr.io/urfoundation/meso-miner:latest YOUR_AUTH_CODE
 ```
 
 **Status check:**
@@ -378,7 +400,7 @@ The load will prompt for the passphrase, check the network_id against the curren
 You can view the full list of never-up and dropped proxies, as well as a live event log of proxy state transitions. These files persist on the config volume and survive container restarts, even if RAM logging is active.
 
 - Persistent (always): `docker exec -it <container> proxy-health`
-- Live-tail RAMLOGS on: `docker exec -it <container> sh -c "tail -f /dev/shm/urnetwork.log | grep -E '\[health\]\[proxies\]|\[pulse\]'"`
+- Live-tail RAMLOGS on: `docker exec -it <container> sh -c "tail -F /dev/shm/urnetwork.log | grep -E '\[health\]\[proxies\]|\[pulse\]'"`
 - Live-tail RAMLOGS off: `docker logs -f <container> 2>&1 | grep -E '\[health\]\[proxies\]|\[pulse\]'`
 
 ## 🏎️ Auto-Tune Performance
@@ -407,7 +429,7 @@ docker run -d \
   -v urfix_vnstat:/var/lib/vnstat \
   -v /path/to/proxy.txt:/app/proxy.txt \
   -p 9001:8080 \
-  ghcr.io/full-bars/meso-miner:latest YOUR_AUTH_CODE
+  ghcr.io/urfoundation/meso-miner:latest YOUR_AUTH_CODE
 ```
 
 > [!NOTE]
@@ -489,7 +511,7 @@ docker run -d \
   -v urfix_vnstat:/var/lib/vnstat \
   -v /path/to/proxy.txt:/app/proxy.txt \
   -p 127.0.0.1:9001:8080 \
-  ghcr.io/full-bars/meso-miner:latest AUTH_CODE_HERE
+  ghcr.io/urfoundation/meso-miner:latest AUTH_CODE_HERE
 ```
 
 Access the traffic page locally at `http://localhost:9001` (bind to `127.0.0.1` prevents exposing the unauthenticated vnStat web UI to the public internet; use a reverse proxy or SSH tunnel if accessing remotely).
@@ -512,7 +534,7 @@ When running more than one provider container on the same host with vnStat enabl
 ```yaml
 services:
   node-1:
-    image: ghcr.io/full-bars/meso-miner:latest
+    image: ghcr.io/urfoundation/meso-miner:latest
     container_name: urfix-1
     environment:
       - BUILD=jwt
@@ -525,7 +547,7 @@ services:
       - "127.0.0.1:9001:8080"          # OFFSET host port (localhost bound)
 
   node-2:
-    image: ghcr.io/full-bars/meso-miner:latest
+    image: ghcr.io/urfoundation/meso-miner:latest
     container_name: urfix-2
     environment:
       - BUILD=jwt
@@ -574,7 +596,7 @@ As of `v3.23.0-fix.30.8`, the provider image is importable into the [Pelican gam
 
 1. Download the egg JSON from the repo: `pelican/egg-urnetwork-323fix.json`
 2. In Pelican admin, go to **Nests**, select or create a nest, and use **Import Egg** to upload the JSON.
-3. The egg pulls `ghcr.io/full-bars/meso-miner:latest` (multi-arch amd64/arm64).
+3. The egg pulls `ghcr.io/urfoundation/meso-miner:latest` (multi-arch amd64/arm64).
 
 ### Configuration variables
 
@@ -621,7 +643,7 @@ The swap-thrash watchdog ([details](/urfoundation/meso-miner/wiki/Configuration#
 ```yaml
 services:
   provider:
-    image: ghcr.io/full-bars/meso-miner:latest
+    image: ghcr.io/urfoundation/meso-miner:latest
     restart: unless-stopped
     environment:
       URNETWORK_SELF_HEAL: "1"
