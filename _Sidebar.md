@@ -7,6 +7,7 @@
 * **[FreeBSD](FreeBSD)**
 * **[Docker Deployment](Docker-Deployment)**
 * **[Multi-Container Scaling](Multi-Container-Scaling)**
+* **[Advanced Deployment](Advanced-Deployment)**
 * **[Adding Proxies](Adding-Proxies)**
 
 #### 🅱️ Bittensor
@@ -22,8 +23,11 @@
 #### ⚙️ Configuration and Ops
 * **[Configuration Reference](Configuration)**
 * **[urnet-tools (Go)](urnet-tools-go)**
+* **[urnet-docker](urnet-docker)**
 * **[Proxy Management](Proxy-Management)**
 * **[Proxy URL Sources](Proxy-URL-Sources)**
+* **[Proxy Admission Pipeline](Proxy-Admission-Pipeline)**
+* **[Proxy Hot-Reload](Proxy-Hot-Reload)**
 * **[High-Volume Tuning](High-Volume-Performance-Tuning)**
 * **[Traffic Amplification](Traffic-Amplification)**
 * **[Node Identity](Node-Identity)**
@@ -33,6 +37,8 @@
 #### 🔍 Diagnostics and Reference
 * **[Troubleshooting](Troubleshooting)**
 * **[Monitoring](Monitoring)**
+* **[Operational Monitoring](Operational-Monitoring)**
+* **[Egress Security Policy](Egress-Security-Policy)**
 * **[HotSwap](HotSwap)**
 * **[Hot-Restart](Hot-Restart)**
 * **[Installer Matrix CI](Installer-Matrix-CI)**
