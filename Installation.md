@@ -21,21 +21,20 @@ Uninstall:
 curl -fSsL https://raw.githubusercontent.com/urfoundation/meso-miner/refs/heads/main/scripts/Provider_Uninstall_Linux.sh | sh
 ```
 
-### 🧰 Missing download and JSON tools
+### 🧰 What the installer needs on the host
 
-The Linux installer needs a downloader (`curl` or `wget`) and a JSON parser (`jq` or `python3`). On a minimal host that lacks one, it installs only what is missing through the host's package manager (apt, dnf, yum, zypper, pacman or apk), using `sudo` when you are not root. Amazon Linux 2 has no `dnf`, so the installer uses `yum` there. Set `URNET_NO_AUTOINSTALL=1` to stop the installer from installing anything: it prints that it is not installing the tool and then stops with a message telling you what to install, so you can do it yourself.
+| Platform | Needs | Missing tools |
+|---|---|---|
+| Linux (systemd or OpenRC) | a downloader (`curl` or `wget`) and a JSON parser (`jq` or `python3`) | installed through the host package manager: `apt`, `dnf`, `yum`, `zypper`, `pacman` or `apk`, with `sudo` when you are not root. Amazon Linux 2 has no `dnf`, so `yum` is used there |
+| FreeBSD | `fetch`, and root or `sudo` to run the installer | the installer installs nothing for you. It needs no JSON reader: the base system has neither `jq` nor `python3`, and the installer reads the release digests with `awk` when neither is installed. `sudo` is not in the base system, so either `pkg install -y sudo` or run the installer from a root shell (`su -`) |
 
-```bash
-curl -fSsL https://raw.githubusercontent.com/urfoundation/meso-miner/refs/heads/main/scripts/Provider_Install_Linux.sh | URNET_NO_AUTOINSTALL=1 sh
-```
-
-### 🧰 Missing download and JSON tools
-
-The Linux installer needs a downloader (`curl` or `wget`) and a JSON parser (`jq` or `python3`). On a minimal host that lacks one, it installs only what is missing through the host's package manager (apt, dnf, yum, zypper, pacman or apk), using `sudo` when you are not root. Amazon Linux 2 has no `dnf`, so the installer uses `yum` there. Set `URNET_NO_AUTOINSTALL=1` to stop the installer from installing anything: it prints that it is not installing the tool and then stops with a message telling you what to install, so you can do it yourself.
+To keep the Linux installer from touching packages at all:
 
 ```bash
 curl -fSsL https://raw.githubusercontent.com/urfoundation/meso-miner/refs/heads/main/scripts/Provider_Install_Linux.sh | URNET_NO_AUTOINSTALL=1 sh
 ```
+
+With that set the installer installs nothing: it reports the missing piece ("not installing a downloader" or "not installing a JSON parser"), stops, and leaves the install to you once the tool is there. FreeBSD never installs packages, so the variable has no effect there.
 
 ### 🔑 Post-Install Authentication
 
@@ -54,17 +53,22 @@ urnet-tools proxy refresh
 
 > Full proxy-loading walkthrough (including Windows): [Adding Proxies](/urfoundation/meso-miner/wiki/Adding-Proxies).
 
-## 🧭 Other Platforms (Quick install)
+## 🧭 Install on each platform
 
-- **Alpine Linux (OpenRC):** the same install command, run from a root shell, installs a system service under `supervise-daemon`. See the [Alpine Linux (OpenRC) guide](https://github.com/urfoundation/meso-miner/wiki/OpenRC).
-- **FreeBSD:** installs an `rc.d` service from the FreeBSD installer script. See the [FreeBSD guide](https://github.com/urfoundation/meso-miner/wiki/FreeBSD).
+This fork publishes no hosted `install.sh` dispatcher, so nothing detects the platform for you: each platform has its own script, and the commands below fetch it from `main`. Pick the one that matches the host.
+
+- **Linux with systemd** — `curl -fSsL https://raw.githubusercontent.com/urfoundation/meso-miner/refs/heads/main/scripts/Provider_Install_Linux.sh | sh`. Installs a systemd user unit; see the sections above.
+- **Linux with OpenRC (Alpine and friends)** — the same Linux installer, run from a root shell. It uses `rc-service` and `supervise-daemon` instead of `systemctl`. See the [Alpine Linux (OpenRC) guide](https://github.com/urfoundation/meso-miner/wiki/OpenRC).
+- **macOS** — `curl -fSsL https://raw.githubusercontent.com/urfoundation/meso-miner/refs/heads/main/scripts/Provider_Install_Mac.sh | sh -s -- install`. `launchd` instead of systemd; see [macOS Installation](#-macos-installation).
+- **FreeBSD** — download the script with the base system's `fetch`, then run it from a root shell (`su -`), where no `sudo` is needed: `fetch -qo urnet-install.sh https://raw.githubusercontent.com/urfoundation/meso-miner/refs/heads/main/scripts/Provider_Install_FreeBSD.sh && SERVICE_USER_OVERRIDE=urnet sh urnet-install.sh install`. The installer refuses to run the service as root and never creates the account, so that name must already exist. As a normal user, install `sudo` first (`pkg install -y sudo`) and prefix the second command with it. On standard FreeBSD 13/14 `fetch(1)` is in the base system, so nothing has to be installed first; curl and wget are optional. See the [FreeBSD guide](https://github.com/urfoundation/meso-miner/wiki/FreeBSD).
+- **Windows** — `irm https://raw.githubusercontent.com/urfoundation/meso-miner/refs/heads/main/scripts/Provider_Install_Win32.ps1 | iex` in PowerShell, no admin required; see [Windows Installation](#-windows-installation).
 
 ## 🍎 macOS Installation
 
 The macOS installer is the equivalent of the Linux installer but uses `launchd` instead of `systemd`:
 
 ```bash
-curl -fSsL https://raw.githubusercontent.com/urfoundation/meso-miner/refs/heads/main/scripts/Provider_Install_Mac.sh | sh
+curl -fSsL https://raw.githubusercontent.com/urfoundation/meso-miner/refs/heads/main/scripts/Provider_Install_Mac.sh | sh -s -- install
 ```
 
 Uninstall (manual — macOS uninstall script not yet available):
@@ -182,15 +186,17 @@ Uninstall via PowerShell (no admin required):
 irm https://raw.githubusercontent.com/urfoundation/meso-miner/refs/heads/main/scripts/Provider_Uninstall_Win32.ps1 | iex
 ```
 
+The uninstaller stops the installed provider before removing files. It refuses removal if another `urnetwork.exe` is running or a process path cannot be verified. Stop other providers first, then retry. It recognizes both the current install path and the legacy `windows\<arch>` path.
+
 ### What gets installed
 
 | Component | Location |
 |-----------|----------|
-| Provider binary | `%LOCALAPPDATA%\urnetwork\provider\windows\<arch>\urnetwork.exe` |
-| Management tool | `urnet-tools` (Go binary, v3.23.0-fix.27.0+) |
+| Provider binary | `%LOCALAPPDATA%\urnetwork\provider\urnetwork.exe` |
+| Management tool | `%LOCALAPPDATA%\urnetwork\provider\urnet-tools.exe` (Go binary) |
 | State directory | `%USERPROFILE%\.urnetwork\` |
 | Startup (optional) | Task Scheduler logon task `urnetwork-autostart` |
-| PATH | User PATH updated to include `%LOCALAPPDATA%\urnetwork\provider\windows\<arch>\` |
+| PATH | User PATH updated to include `%LOCALAPPDATA%\urnetwork\provider\` |
 
 ### Post-install commands
 
@@ -230,22 +236,9 @@ urnet-tools update
 
 `urnet-tools` runs natively on Windows. It needs no `tail`, no `sudo` and no WSL: the log views use a built-in follower that survives log rotation, `urnet-tools start` creates `%USERPROFILE%\.urnetwork` before it launches the provider, and the commands that would need `sudo` on Linux are skipped. Rotating, clearing or updating a log no longer fails with "being used by another process", because the follower opens it with delete sharing.
 
-### 📦 Tarball Install (Alternative)
+### 📦 Release archives
 
-Starting with v3.23.0-fix.31.2, the Windows release tarball includes `urnet-tools` alongside the provider binary. If you prefer a manual or offline install:
-
-1. Download the release tarball from [GitHub Releases](https://github.com/urfoundation/meso-miner/releases).
-2. Extract the archive to your desired location (e.g. `%LOCALAPPDATA%\urnetwork`).
-3. Open **PowerShell** and run the included install script:
-
-```powershell
-.\Provider_Install_Win32.ps1
-```
-
-This registers the PATH entry and optional Task Scheduler logon task — the same result as the CDN installer, but sourced entirely from the tarball. No internet access is required at install time. The script detects `amd64`/`arm64` automatically and places the correct binaries.
-
-> [!TIP]
-> The tarball method is useful for air-gapped machines or when you want to pin a specific release version rather than always pulling `latest`.
+The [GitHub release page](https://github.com/urfoundation/meso-miner/releases) also offers provider archives and standalone `urnet-tools` binaries for Windows. The PowerShell installer above downloads the release assets; it is not an offline installer.
 
 ## 📊 System Auditor & Host Optimization
 

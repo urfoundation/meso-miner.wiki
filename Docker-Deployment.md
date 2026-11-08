@@ -7,7 +7,7 @@ This page keeps the copy-paste Docker examples from the README in one place. Use
 > [!IMPORTANT]
 > **Host-Side vs. In-Container Tooling:**
 > - **`urnet-docker`** runs **on the Docker host** (outside the containers). It discovers provider containers, reads their in-container JWTs, and dispatches management tasks directly.
-> - **`urnet-tools`** runs **inside the container** (accessible via `docker exec -it <container> urnet-tools <command>`).
+> - **`urnet-tools`** runs **inside the container** (accessible via `docker exec -it <container> urnet-tools <command>`). The in-container tool handles a subset of commands; any other operation prints `not supported in Docker` and exits 1.
 
 Install `urnet-docker` once on the host (SHA-256 verified against the release API):
 
@@ -24,21 +24,25 @@ urnet-docker update --unit urfix     # update a provider container in place (no 
 urnet-tools self-update              # same, for the process/systemd tool
 ```
 
-Common host-side commands:
+Common host-side commands. `urnet-docker` cannot run `direct`, `usage`, `rename` or `sn-status`: it forwards them to the image's shell `urnet-tools`, which does not implement them. `direct` and `sn-status` still work in Docker through the `provider` binary inside the container (see below). `usage` and `rename` have no `provider` command; run `usage` on a systemd install, and for `rename` see [Node Identity](Node-Identity).
 
 ```sh
 urnet-docker providers                          # list provider containers
 urnet-docker status --unit urfix                # status of one container
-urnet-docker direct status --unit urfix         # show direct IP providing state
-urnet-docker direct off --unit urfix            # toggle direct IP (proxies only)
-urnet-docker usage --unit urfix                 # show aggregate billable vs control traffic
-urnet-docker usage graphs --unit urfix          # time-series usage graphs (day/hour/month)
 urnet-docker proxy add --unit urfix ~/p.txt     # add proxies from host (or URL)
 urnet-docker proxy paste --unit urfix < p.txt   # stream raw proxies from stdin
 urnet-docker proxy trim --unit urfix 500        # hold running proxies at cap (A-F worst first)
 urnet-docker proxy refresh --unit urfix         # reload proxies without restart
 urnet-docker restart --unit urfix               # restart a container
 urnet-docker logs --unit urfix 100              # stream logs (RAMLOGS-aware)
+```
+
+`direct` and `sn-status` run inside the container, where the image puts `provider` on the PATH:
+
+```sh
+docker exec <container> provider direct status   # show direct IP providing state
+docker exec <container> provider direct off     # toggle direct IP (proxies only); on to re-enable
+docker exec <container> provider sn-status       # Subnet 25 status (add --json for JSON)
 ```
 
 > [!NOTE]
@@ -52,33 +56,16 @@ Primary image:
 ghcr.io/urfoundation/meso-miner:latest
 ```
 
+## ⚠️ Authentication selector
+
+> [!IMPORTANT]
+> Docker examples use `AUTH=authcode` or `AUTH=userpass`. `AUTH=authcode` uses `AUTHCODE` (or `URNETWORK_AUTH_CODE`, or a trailing auth-code argument). `AUTH=userpass` uses `USER_AUTH` and `PASSWORD`. The older `BUILD=stable|nightly|jwt` still works and maps to the same modes, with a deprecation warning (see [Legacy Variables](#-legacy-variables)).
+
 ## 🔑 Persistent JWT
 
-The JWT is stored inside the container at `/root/.urnetwork/jwt`. Restarting the same container keeps its writable layer; removing or recreating the container loses the JWT unless `/root/.urnetwork` is mounted.
+The JWT is stored inside the container at `/root/.urnetwork/jwt`. Restarting the same container keeps that file. To keep it when replacing the container, mount the same persistent volume at `/root/.urnetwork`. Stable and nightly startup reuse a valid saved JWT ([e1a1c7ca1](https://github.com/urfoundation/meso-miner/commit/e1a1c7ca1a3bee3bddbef1bfff9dde5e73573c41)).
 
-All examples below mount a config volume at `/root/.urnetwork`. Stable and JWT modes reuse a valid stored JWT on later starts. Nightly mode currently removes the stored JWT before its password-login flow, so it does not reuse that session at container start. Auth codes in JWT mode are single-use, so keep the state volume and provide a code only on first run or after removing it.
-
-## 🚦 Startup Checks and Debug Output
-
-**Proxy loading checks `/app/proxy.txt`.** Startup logs `[INFO] Checking proxy configuration`, then either `[INFO] proxy.txt found; adding proxy` or `[INFO] No proxy.txt found; skipping proxy`.
-
-The current startup script removes `~/.urnetwork/proxy` before checking for the mounted file. Without `/app/proxy.txt`, the saved file-proxy configuration is cleared rather than kept. Mount a current proxy list at `/app/proxy.txt` when using file-based proxies.
-
-**Do not use `DEBUG=true` with real login credentials.** The password-login path prints `USER_AUTH`, `PASSWORD` and `AUTH_OUTPUT` to the container log. The current startup script does not redact those values.
-
-**The IP checker reports the shell pipeline result.** With `ENABLE_IP_CHECKER=true`, the startup script runs the external checker and logs:
-
-```text
-[INFO] Checking current public IP...
-[INFO] IP checker script ran successfully
-[WARN] Could not fetch or execute IP checker script
-```
-
-The success or warning does not separately prove whether the download succeeded. The current `curl | sh` pipeline can report success when the download fails but the shell exits successfully.
-
-**Nightly startup checks the binary before custom network selection.** With `BUILD=nightly`, the update check runs before the custom network selector because a fresh image may not yet contain the nightly provider binary for its architecture.
-
-For the exact startup log messages, see [Log Message Reference](/urfoundation/meso-miner/blob/main/LOG_REFERENCE.md).
+All examples below mount a config volume at `/root/.urnetwork`. With this volume in place, the startup script detects the existing JWT and skips authentication on later starts. Auth codes are only consumed once: on first run or after manually removing the config volume.
 
 ## 🏃 Docker Run - GHCR
 
@@ -104,7 +91,7 @@ docker run -d --name urfix \
 
 For additional containers, change the container name and volumes together.
 
-### 🔐 JWT Auth
+### 🔐 Auth Code Login (`AUTH=authcode`)
 
 ```bash
 docker run -d \
@@ -117,7 +104,7 @@ docker run -d \
   --log-driver=json-file \
   --log-opt max-size=10m \
   --log-opt max-file=3 \
-  -e BUILD=jwt \
+  -e AUTH=authcode \
   -e HOST_HOSTNAME=$(hostname) \
   -v urfix_config:/root/.urnetwork \
   -v /path/to/proxy.txt:/app/proxy.txt \
@@ -138,7 +125,7 @@ To label this server in webhook alerts and health logs, add:
 -e URNETWORK_NODE_NAME=your-server-name
 ```
 
-### ✉️ Email/Password Auth
+### ✉️ Email/Password Login (`AUTH=userpass`)
 
 ```bash
 docker run -d \
@@ -151,7 +138,7 @@ docker run -d \
   --log-driver=json-file \
   --log-opt max-size=10m \
   --log-opt max-file=3 \
-  -e BUILD=stable \
+  -e AUTH=userpass \
   -e USER_AUTH=you@example.com \
   -e PASSWORD=yourpassword \
   -e HOST_HOSTNAME=$(hostname) \
@@ -164,7 +151,7 @@ docker run -d \
 
 The commands are identical to GHCR except for the image name.
 
-### 🔐 JWT Auth
+### 🔐 Auth Code Login (`AUTH=authcode`)
 
 ```bash
 docker run -d \
@@ -177,7 +164,7 @@ docker run -d \
   --log-driver=json-file \
   --log-opt max-size=10m \
   --log-opt max-file=3 \
-  -e BUILD=jwt \
+  -e AUTH=authcode \
   -e HOST_HOSTNAME=$(hostname) \
   -v urfix_config:/root/.urnetwork \
   -v /path/to/proxy.txt:/app/proxy.txt \
@@ -190,7 +177,7 @@ Alternative method:
 -e URNETWORK_AUTH_CODE=YOUR_CODE
 ```
 
-### ✉️ Email/Password Auth
+### ✉️ Email/Password Login (`AUTH=userpass`)
 
 ```bash
 docker run -d \
@@ -203,7 +190,7 @@ docker run -d \
   --log-driver=json-file \
   --log-opt max-size=10m \
   --log-opt max-file=3 \
-  -e BUILD=stable \
+  -e AUTH=userpass \
   -e USER_AUTH=you@example.com \
   -e PASSWORD=yourpassword \
   -e HOST_HOSTNAME=$(hostname) \
@@ -218,7 +205,7 @@ For another single-container deployment on the same host, copy your `docker-comp
 
 For 3, 5, or 10 nodes in one Compose file, use the [Multi-Container Scaling](/urfoundation/meso-miner/wiki/Multi-Container-Scaling) guide.
 
-### 🔐 JWT Auth
+### 🔐 Auth Code Login (`AUTH=authcode`)
 
 ```yaml
 services:
@@ -233,7 +220,7 @@ services:
     sysctls:
       - net.ipv4.ip_forward=1
     environment:
-      - BUILD=jwt
+      - AUTH=authcode
       - HOST_HOSTNAME=${HOSTNAME}
     volumes:
       - urfix_config:/root/.urnetwork
@@ -259,7 +246,7 @@ After the JWT is saved to the volume, subsequent starts need no auth code:
 docker compose up -d
 ```
 
-### ✉️ Email/Password Auth
+### ✉️ Email/Password Login (`AUTH=userpass`)
 
 ```yaml
 services:
@@ -274,7 +261,7 @@ services:
     sysctls:
       - net.ipv4.ip_forward=1
     environment:
-      - BUILD=stable
+      - AUTH=userpass
       - USER_AUTH=you@example.com
       - PASSWORD=yourpassword
       - HOST_HOSTNAME=${HOSTNAME}
@@ -318,7 +305,7 @@ docker run -d \
   --sysctl net.ipv4.ip_forward=1 \
   -e URNETWORK_RAMLOGS=1 \
   -e URNETWORK_NODE_NAME=urfix \
-  -e BUILD=jwt \
+  -e AUTH=authcode \
   -e HOST_HOSTNAME=$(hostname) \
   -e PROXY_URL='https://example.com/your-proxy-list.txt' \
   -v urfix_config:/root/.urnetwork \
@@ -355,7 +342,7 @@ docker run -d \
   --cap-add=NET_ADMIN \
   --cap-add=NET_RAW \
   --sysctl net.ipv4.ip_forward=1 \
-  -e BUILD=jwt \
+  -e AUTH=authcode \
   -e URNETWORK_HOT_RESTART=0 \
   -v urfix_config:/root/.urnetwork \
   -v /path/to/proxy.txt:/app/proxy.txt \
@@ -415,7 +402,7 @@ docker run -d \
   --cap-add=NET_ADMIN \
   --cap-add=NET_RAW \
   --sysctl net.ipv4.ip_forward=1 \
-  -e BUILD=jwt \
+  -e AUTH=authcode \
   -e URNETWORK_PROFILE=auto \
   -e URNETWORK_NODE_NAME=urfix \
   -e HOST_HOSTNAME=$(hostname) \
@@ -480,7 +467,17 @@ docker exec -it <container> urnet-tools idle-update --window 0
 
 vnStat is retired. It is no longer built into the container, and `ENABLE_VNSTAT=true` now only prints a warning. Nothing listens on port 8080, and there is no `/var/lib/vnstat` volume to mount.
 
-For traffic telemetry use the Prometheus `/metrics` endpoint on port `9091`, which starts by default. See [Configuration](Configuration) and [Operational Monitoring](Operational-Monitoring).
+For traffic telemetry use the Prometheus `/metrics` endpoint on port `9100`, which starts by default.
+
+## 🏛️ Legacy Variables
+
+These variables still work for backward compatibility:
+
+| Variable | Status | Description |
+|---|---|---|
+| `BUILD` | Deprecated | Legacy auth selector: `stable` (maps to `AUTH=userpass`), `jwt` (maps to `AUTH=authcode`), or `nightly`. An explicit `BUILD` takes precedence over `AUTH`, and a conflict logs a warning. When `BUILD` is set without `AUTH`, a deprecation warning advises `AUTH=userpass\|authcode`. With neither set, the entrypoint picks `authcode` when an auth code or trailing argument is present, otherwise `userpass`. |
+| `URNETWORK_AUTH_CODE` | Alias | Earlier name for `AUTHCODE`. Both are accepted interchangeably. |
+| `ENABLE_VNSTAT` | Retired | vnStat and port 8080 were removed. If set to `true`, a warning is logged and the container keeps running. Use Prometheus metrics (`URNETWORK_METRICS`) instead. |
 
 ## 🐦 Pelican Panel
 
@@ -530,9 +527,28 @@ Under Pelican (`PELICAN=yes`), the self-update checks in `start_nightly.sh` and 
 
 The egg ships with automated CI checks (`docker/scripts/test_pelican_gates.sh` for egg JSON structure, variable contracts, and PELICAN-gate behavior; `docker/scripts/test_pelican_smoke.sh` for a full boot smoke test against a fake provider binary). For a real-panel import walkthrough and log output to expect, see `pelican/README.md`.
 
+## 🧾 Startup Checks and Debug Output
+
+These checks apply to `ghcr.io/urfoundation/meso-miner:latest`. The state directory in the container is `$HOME/.urnetwork` (`/root/.urnetwork`), and an optional proxy list is read from `/app/proxy.txt`.
+
+**The saved proxy configuration survives a start without `proxy.txt`.** The start script no longer deletes `~/.urnetwork/proxy` before it looks at `/app/proxy.txt`:
+
+```
+[INFO] Checking proxy configuration
+[INFO] No proxy.txt found; kept existing proxy configuration
+```
+
+When nothing was saved either, the second line reads `No proxy.txt found; none configured`. When the file is mounted, it is imported into a staging directory. After the import succeeds and produces valid servers, a malformed saved configuration is moved aside before the new configuration is installed. If the provider import fails or produces no valid servers, the malformed file stays at `~/.urnetwork/proxy`. A failed import keeps a usable saved configuration and the container carries on with it (`[WARN] Proxy import failed; kept the existing configuration`). If there is none, the container stops with `[ERROR] Proxy import failed and no configuration is saved; refusing to start without the mounted proxy`, rather than start sending traffic from its own address.
+
+**`DEBUG=true` does not print your credentials.** The password-login path prints whether each of the account email and password is set and its length, plus the auth command's exit code. The auth output is replaced with `DEBUG: AUTH_OUTPUT=[redacted]` when it contains either value (the match ignores case); other auth output is still printed, so read a debug log before you share it. This applies to the shared login loop and to the Pelican login.
+
+**The IP checker reports a failed download as a failure.** With `ENABLE_IP_CHECKER=true` the script downloads the checker to a temporary file and runs it only if the download succeeded. A failed download logs `[WARN] IP checker fetch failed` and nothing is run, a checker that runs and fails logs `[WARN] IP checker script failed`, and success logs `[INFO] IP checker script ran successfully`.
+
+**Nightly starts check for the update before they import the proxy list.** The nightly bootstrap runs the update check, then the proxy check, then `choose_network`, so a fresh nightly container has its provider binary before the import and before `UR_API_URL` and `UR_CONNECT_URL` are applied. Nightly reuses a valid saved JWT the same way stable does.
+
 ## Letting the Thrash Watchdog Restart the Container's Provider
 
-The swap-thrash watchdog ([details](/urfoundation/meso-miner/wiki/Configuration#swap-thrash-watchdog)) restarts the provider by exiting with status 75. Inside a container that is allowed only when you opt in, because only you know that the container restarts the provider afterwards:
+The swap-thrash watchdog ([details](/urfoundation/meso-miner/wiki/Configuration#swap-thrash-watchdog)) restarts the provider by exiting with status 75. In a container the watchdog counts the container as a supervisor, the same as systemd, so there is no opt-in variable. The container needs a restart policy that restarts on exit:
 
 ```yaml
 services:
@@ -541,9 +557,8 @@ services:
     restart: unless-stopped
     environment:
       URNETWORK_SELF_HEAL: "1"
-      URNETWORK_EXIT75_OK: "1"
     volumes:
       - ur_config_1:/root/.urnetwork   # the thrash cap and its 24h ceiling live here
 ```
 
-The start scripts (`start_stable.sh`, `start_nightly.sh`, `start_jwt.sh` and the provider loop of the Pelican egg) treat exit 75 as a planned restart: they wait 5 seconds, restart the provider and leave the JWT alone. Without `URNETWORK_EXIT75_OK=1` the watchdog logs `no-supervisor` and never exits. Without a writable, persistent `~/.urnetwork` it logs `persist-failed` and never exits. On runtimes that do not create `/.dockerenv` (Podman, Kubernetes) also set `URNETWORK_CONTAINER=1`.
+The start scripts (`start_stable.sh`, `start_nightly.sh`, `start_jwt.sh` and the provider loop of the Pelican egg) treat exit 75 as a planned restart: they wait 5 seconds, restart the provider and leave the JWT alone. Before it exits, the watchdog proves that `~/.urnetwork` can be written and read back. If it cannot, the watchdog logs `persist-failed` and does not restart, because a self-exit without its throttle record could loop. Keep `~/.urnetwork` on a persistent volume so the restart ceiling survives a restart. On runtimes that do not create `/.dockerenv` (Podman, Kubernetes) also set `URNETWORK_CONTAINER=1`.

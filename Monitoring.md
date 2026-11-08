@@ -27,14 +27,14 @@ Metrics: on
 Prometheus target: 100.64.0.10:9100
 ```
 
-The setting survives restarts and updates. Run `urnet-tools metrics status` at any time to see it again.
+The setting survives restarts and updates. Run `urnet-tools metrics status` at any time to see it again. `urnet-tools metrics off` stops the listener now, but a nonempty `URNETWORK_METRICS` starts it again on restart or HotSwap. Remove the environment variable as well to keep metrics off.
 
 ### Where the endpoint listens
 
 | Situation | Listens on |
 |---|---|
 | Bare metal or VM (default) | `127.0.0.1` plus this machine's Tailscale address, if it has one |
-| Docker container (default) | Every interface inside the container |
+| Docker container (default) | Every IPv4 interface inside the container, unless its network has a public address; then loopback and Tailscale only |
 | `urnet-tools metrics listen <ip:port>` | Exactly that address |
 | `URNETWORK_METRICS=<ip:port>` set in the environment | Exactly that address (overrides everything above) |
 
@@ -55,17 +55,18 @@ urnet-tools metrics listen auto   # back to the default
 
 ### Docker
 
-Publish the port on an address Prometheus can reach, then turn metrics on inside the container:
+Inside a container `/metrics` is on by default and listens on port 9100 on every IPv4 interface of the container, so there is nothing to turn on. Other containers and hosts with a route to the container can reach it even without a published port. To scrape from outside, publish the port on an address Prometheus can reach:
 
 ```bash
 docker run -d --name urnetwork -p 100.64.0.10:9100:9100 ... ghcr.io/urfoundation/meso-miner:latest
-docker exec urnetwork urnet-tools metrics on
 ```
+
+The `urnet-tools` inside the image does not handle `metrics`, so `docker exec urnetwork urnet-tools metrics on` fails. A container with a public address on one of its interfaces stays on loopback and Tailscale instead (see the warning below).
 
 Here `100.64.0.10` is the host's Tailscale address, and the Prometheus target is `100.64.0.10:9100`. For several containers on one host, publish each on its own host port (`-p 100.64.0.10:9101:9100`) and use that port as the target.
 
 > [!WARNING]
-> With `--network host`, the container shares the host's interfaces, so the default binds every host interface, including public ones. Use `urnet-tools metrics listen <tailscale-ip>:9100` there.
+> With `--network host`, the container shares the host's interfaces. If the host has no public address, the default binds every host interface, including the LAN. If it has one, the default stays on loopback and Tailscale. To choose the address, set `URNETWORK_METRICS=<tailscale-ip>:9100` in the container's environment. `urnet-tools metrics listen` does not run inside the image.
 
 ## 2. Run the monitoring stack
 

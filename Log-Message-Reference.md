@@ -236,23 +236,25 @@ The provider failed to authenticate a transport connection to the URnetwork plat
 
 ## 🛰️ Proxy UDP Relay Check (`[proxy][udp]`)
 
-Before a proxy is allowed to carry H3, the provider checks that UDP actually relays through it and that it exits where TCP does. One line is printed **per change of answer for an identity**, so a fleet of proxies produces one line each rather than one per attempt.
+Before a proxy is allowed to carry H3 or its identity's client UDP (DNS, STUN, QUIC, games), the provider checks that UDP actually relays through it and that it exits where TCP does. The check runs the first time either one is needed. One line is printed **per change of answer for an identity**, so a fleet of proxies produces one line each rather than one per attempt.
 
 ```
-[proxy][udp] proxy[12] (198.51.100.7:1080) udp relay ok, exit 198.51.100.7 matches tcp; h3 allowed
-[proxy][udp] proxy[12] (198.51.100.7:1080) udp exits from 203.0.113.9 but tcp from 198.51.100.7; h3 not used for this proxy
-[proxy][udp] proxy[12] (198.51.100.7:1080) no udp relay (socks5: udp not supported); h3 not used for this proxy, tcp modes only
-[proxy][udp] proxy[12] (198.51.100.7:1080) udp relay works (exit 198.51.100.7) but the tcp exit could not be learned (timeout); h3 allowed, checking again soon
+[proxy][udp] proxy[12] (198.51.100.7:1080) udp relay ok, exit 198.51.100.7 matches tcp; h3 and client udp allowed
+[proxy][udp] proxy[12] (198.51.100.7:1080) udp exits from 203.0.113.9 but tcp from 198.51.100.7; h3 and client udp not used for this proxy
+[proxy][udp] proxy[12] (198.51.100.7:1080) no udp relay (socks5: udp not supported); h3 and client udp not used for this proxy, tcp only
+[proxy][udp] proxy[12] (198.51.100.7:1080) client udp refused: no-relay (40 since the last line for this proxy)
+[proxy][udp] proxy[12] (198.51.100.7:1080) udp relay works (exit 198.51.100.7) but the tcp exit could not be learned (timeout); h3 and client udp allowed, checking again soon
 ```
 
 | Line | Meaning |
 |---|---|
-| `udp relay ok, exit X matches tcp; h3 allowed` | The proxy relays UDP and both protocols leave by the same address. H3 may be used through it. |
-| `udp exits from X but tcp from Y; h3 not used for this proxy` | UDP relays, but to a different exit than TCP. H3 is withheld: the two protocols would present different addresses, so a client that prefers H3 would appear to change identity. |
-| `no udp relay (<reason>); h3 not used for this proxy, tcp modes only` | UDP does not relay at all, usually a SOCKS or upstream that does not support it. The proxy still serves, on the TCP transports only. |
-| `udp relay works (exit X) but the tcp exit could not be learned (<error>); h3 allowed, checking again soon` | The UDP side is fine and TCP could not be measured at that moment, so H3 is allowed provisionally and the check repeats. Not a refusal. |
+| `udp relay ok, exit X matches tcp; h3 and client udp allowed` | The proxy relays UDP and both protocols leave by the same address. H3 and the identity's client UDP go through it. |
+| `udp exits from X but tcp from Y; h3 and client udp not used for this proxy` | UDP relays, but to a different exit than TCP. H3 and client UDP are withheld: the two protocols would present different addresses, so the identity would appear to change address. |
+| `no udp relay (<reason>); h3 and client udp not used for this proxy, tcp only` | UDP does not relay at all, usually a SOCKS or upstream that does not support it. The proxy still serves TCP, on the TCP transports only. Its clients' UDP is refused. |
+| `udp relay works (exit X) but the tcp exit could not be learned (<error>); h3 and client udp allowed, checking again soon` | The UDP side is fine and TCP could not be measured at that moment, so H3 and client UDP are allowed provisionally and the check repeats. Not a refusal. |
+| `client udp refused: <reason> (N since the last line for this proxy)` | A client UDP flow on this identity was refused: `no-relay` or `exit-mismatch` from the check above, `association failed` when the proxy would not open a UDP association for that flow in 15 seconds, or `ipv6 destination`. Printed at most once every 10 minutes per proxy and reason; N counts the refusals since the previous line. A refused flow is never sent from the host's own address instead. |
 
-None of these is an error, and none stops the proxy serving: a proxy that fails the check is simply not offered for H3, which is the intended fallback. A proxy that flips between lines is one whose UDP path is intermittent, and the last line is the common one on a slow or filtered network.
+None of these is an error, and none stops the proxy serving: a proxy that fails the check is simply not offered for H3, and its identity carries TCP only. To carry its clients' UDP, a proxy must support SOCKS5 UDP ASSOCIATE and exit UDP from the same address as TCP. Client UDP to IPv6 destinations is not relayed (the check only proves IPv4), so clients get a fast unreachable and fall back to IPv4. Proxied identities close a UDP flow after 120 seconds with no traffic in one direction, since each flow holds a connection on the proxy. A proxy that flips between lines is one whose UDP path is intermittent, and the last line is the common one on a slow or filtered network.
 
 ---
 
@@ -316,7 +318,7 @@ Which ClientHello the normal and resilient dialers present is a control key. It 
 - `⚙️ [control] applied tls_hello=<on|off> (was <old>)` is the control-socket confirmation when the `tls_hello` key is applied live. `was off` on a first `on` is expected: an unset gate presents Go's hello, so it reads as off.
 - It applies to new connections only. A connection already open keeps the handshake it made, so changing the key neither drops a session nor re-handshakes one; the next dial of each path follows the new value. Nothing is counted as a drop.
 - A dial whose tls configuration the Chrome hello cannot carry exactly keeps Go's hello even with `tls_hello on`, and logs nothing: a client certificate, an ECH configuration, a restricted cipher, group or version set, or an `h2` offer on a net/http before Go 1.27.
-- The provider also accepts `clear` on the socket for this key, which hands the decision back to `URNETWORK_TLS_HELLO`. The CLI's `set tls-hello off` is a real value, not a clear, so a box whose unit sets `URNETWORK_TLS_HELLO=on` keeps Go's hello across a restart and only a clear (or removing the variable) returns it to the Chrome hello.
+- The provider also accepts `clear` on the socket for this key, which hands the decision back to `URNETWORK_TLS_HELLO`. The CLI's `set tls-hello off` is a real value, not a clear, so a box whose unit sets `URNETWORK_TLS_HELLO=on` keeps Go's hello across a restart and only a socket `clear` returns it to the environment setting.
 
 ---
 
@@ -425,7 +427,7 @@ Monitors backend connectivity. It is designed to be conservative to avoid false 
 
 ## 🛡️ Backend Outage Protection (`[govern]`, `[t]flap`, `[proxy][outage]`)
 
-Observes by default on this line (`URNETWORK_GOVERN=shadow`); set `enforce` to act, `off` to disable (see [Configuration](Configuration#backend-outage-protection)). Every line starting with `[govern]` is also in the important log.
+Enforces by default (`URNETWORK_GOVERN` unset or `enforce`); set `shadow` to observe only, `off` to disable (see [Configuration](Configuration#backend-outage-protection)). Every line starting with `[govern]` is also in the important log.
 
 ```
 [govern] ok window=60s attempts=732 (12.2/s) connected=673 died_young=9 good=97% baseline=91% threshold=20% socks=9 tls=0 upgrade=0 timeout_platform=9 timeout_silent=3 other=0 refused=0 dials/attempt=3.3 KB/attempt=4.8 failed_KB=71 would_hold=0 mode=enforce rate=200.0/s waiting=0
@@ -490,12 +492,149 @@ The `[r]drop` message indicates the provider dropped a packet because it couldn'
 
 ---
 
+## 🌉 Extender (`[extender]`, `[health][extender]`)
+
+The extender helps people in censored countries reach URnetwork through this host. It is on by default; `urnet-tools extender status` shows whether it is working, and `urnet-tools extender disable|enable` turns it off and on (see [Extender](Extender)). Every extender line opens with the bridge, then an outcome mark where one applies, so one grep finds all of them:
+
+| Mark | Meaning |
+| :--- | :--- |
+| `🌉` | State or progress, nothing to act on |
+| `🌉✅` | It worked (started, bound, activated) |
+| `🌉⛔` | The platform refused this host |
+| `🌉❌` | It failed or is blocked, and you may need to act |
+| `🌉⚠️` | A warning: it keeps running, but something is degraded |
+
+```
+grep 🌉 /dev/shm/urnetwork.log          # every extender line
+grep '🌉❌' /dev/shm/urnetwork.log      # every failure
+urnet-tools logs                         # recent provider logs, then follow
+```
+
+- UDP 53 is optional and user-managed. Setup does not inspect or open it; if you want to use it, configure the host firewall yourself.
+- `urnet-tools extender setup` inspects TCP 443 occupancy, whether the provider binary can bind TCP 443, and host firewall rules. It prints exact commands and asks before applying changes. Use `--yes` or `--force` only when you explicitly approve non-interactive changes. `--dry-run` only prints the plan.
+- On FreeBSD, setup is print-only and untested this release. It prints the `sysctl` commands and undo instructions and makes no changes. Regular providing on FreeBSD is unaffected.
+- Firewalld runtime and permanent rules are planned separately. Setup does not reload firewalld. Capability updates preserve existing file capabilities.
+
+Lines tagged `[extender]` are mirrored into the important buffer. Outcomes (started, stopped, failed, refused, activated) are also written to the disk events log, so they survive a reboot; the five-minute reminder below is written to the ordinary log only, so it reaches the RAM log and the important log (which is bounded and rotated) but not the events log, and a long failure cannot fill it.
+
+### Start, stop and the setting
+
+```
+🌉✅ [extender] started (startup; setting from default). It listens for censored clients on tcp 443 (required), then udp 443 and dns 4053, then asks the platform to list this host.
+🌉 [extender] off: turned off by control socket (urnet-tools extender off). Turn it back on with: urnet-tools extender on
+🌉 [extender] off: direct providing is disabled, and the extender only runs on the direct slot. Turn direct back on with: provider direct on
+🌉 [extender] stopping: turned off by control socket (urnet-tools extender off). Turn it back on with: urnet-tools extender on
+🌉 [extender] stopped. It no longer listens, and the platform will stop sending clients to this host once its record expires.
+🌉❌ [extender] FAILED to start: <error>. The extender is not running. It will be retried in 15s.
+🌉⚠️ [extender] ignoring URNETWORK_EXTENDER="maybe": it is not on or off, so the default (on) applies. Use `urnet-tools extender off` to turn the extender off.
+⚙️ [control] set extender=off (was unset)
+```
+
+- `started (<why>; setting from <source>)` is logged once when the role starts. `<source>` says which setting decided it: `default`, the `URNETWORK_EXTENDER` environment variable, or the control socket.
+- `off: ...` says why the role is not running and how to change that. It is logged once at start, and again only if the reason changes; the 15 second check does not repeat it.
+- `FAILED to start` is logged once per distinct error, however long it keeps failing (a corrupt identity file, say). The provider keeps working, and the start is retried every 15 seconds, so fixing the cause brings the extender up by itself.
+- `⚙️ [control] set extender=...` is the usual control-socket confirmation. `urnet-tools extender disable` sends `off` and `enable` sends `on`, and the change applies at once with no restart.
+
+### Ports
+
+```
+🌉 [extender] listen tcp 443
+🌉 [extender] listen udp 443 (quic)
+🌉 [extender] listen udp 4053 (dns)
+🌉✅ [extender] ready — serving on tcp, quic and dns; forwards allowed for 2 hosts
+🌉✅ [extender] serving on tcp, quic and dns
+🌉❌ [extender] tcp_unavailable — listening
+🌉❌ [extender] CANNOT USE tcp 443: listen tcp :443: bind: address already in use. Port 443 is held by caddy (pid 894). The platform proves an extender by dialing back to it on tcp 443, so while that port is taken this host will NOT be listed and no clients will be sent to it, so every other extender port stays closed until tcp 443 can be bound. Free the port (stop or move whatever holds it). The bind is retried every 3m0s; next attempt at 17:42.
+🌉❌ [extender] STILL BLOCKED: tcp 443 is unavailable (held by caddy (pid 894)) after 6 retries (listen tcp :443: bind: address already in use). This host is not listed and gets no clients until it is freed. Next attempt at 18:12.
+🌉✅ [extender] tcp 443 is bound again: asking the platform to list this host now.
+🌉⚠️ [extender] dns 53 unavailable: <error>; keeping 4053
+🌉❌ [extender] <carrier> carrier unavailable: <error>
+🌉 [extender] created identity key /home/user/.urnetwork/.provider.extender.key (0600)
+```
+
+- TCP 443 is the one port the platform requires. With it down the role opens no other port (as upstream does: nothing else could be used, since the host is **not listed** and gets no clients), and the activation waits (it does not fail). `CANNOT USE tcp 443` says so in full the first time, names what holds the port when the host will tell it (`ss`; a process owned by another user may show no name), and gives the next retry time. `STILL BLOCKED` repeats at most every 30 minutes with the retry count. When the port comes free, `tcp 443 is bound again` follows, and the platform is asked within a few minutes.
+- A permission error on 443 adds the fix to the line: give the binary `cap_net_bind_service` (`sudo setcap cap_net_bind_service=+ep <binary>`) or run as root. The installer and `urnet-tools update` apply it.
+- `forwards allowed for N hosts` counts the allow list: the platform's own hosts (always) plus any in `URNETWORK_EXTENDER_ALLOWED_HOSTS`. The platform's proof forwards a request to its own API through the extender, so an empty list could never be listed. `🌉⚠️ no forward hosts configured` only appears if the provider's API address could not be read.
+- State lines after the first are logged only when something changes, as `<state> — <note>`. `tcp_unavailable`, `unavailable` and `error` carry `🌉❌`.
+- The extender server also writes `🌉 [extender] listen error (<carrier>): <error>`, `accept error`, `udp carrier <mode> exited: <reason>`, and `refused a request at <stage>: <error>` (rate limited to `refused N requests at <stage> in the last minute; latest: <error>`). Refusals are normal on a public port: scanners and ordinary browsers are answered like a plain website, and malformed or unauthorized requests are refused.
+
+### Activation: asking the platform to list this host
+
+The platform lists an extender only after it proves it from the outside: it dials back to this host on tcp 443, requires a signed answer, then forwards a real request through it to its own API. IPv4 and IPv6 are tried separately.
+
+```
+🌉✅ [extender] activation started: this host now asks the platform to list it for IPv4 and IPv6. Each family is tried separately; results are logged as they happen.
+🌉✅ [extender] IPv4 activation try 1 worked in 2.3s
+🌉✅ [extender] IPv4 is now activated on try 1. The platform can reach this host over IPv4.
+🌉❌ [extender] IPv6 activation try 1 failed after 1.1s: <reason>
+🌉⛔ [extender] IPv4 activation try 2 failed after 0.4s: <the platform's reason>
+🌉❌ [extender] IPv6 failed for the first time. Check that inbound TCP 443 reaches this host and that it has a public IPv6 address.
+🌉 [extender] IPv4 ⛔  IPv4 not activated: 2 tries, 0 worked, 2 failed; next try in 20m at 18:40 UTC; last failure 3m ago: <reason>
+🌉⛔ [extender] IPv4: the platform says this extender key belongs to ANOTHER network, so this host cannot be listed. This happens when the identity file .provider.extender.key was copied from another box or account. Fix: stop the provider, delete that file so a new key is made for this network, and start it again.
+🌉 [extender] activation paused: this provider lost its connection to the platform, so it stops asking to be listed for now. It starts asking again by itself as soon as the connection is back.
+🌉✅ [extender] platform root keys loaded (1): renewals now follow each signed record's lifetime.
+🌉⚠️ [extender] could not read the platform's root keys (<error>): renewals use a fixed 12h0m0s interval until they load. Trying again in 1m0s.
+🌉⚠️ [extender] the platform's records will not survive a restart: no state directory: <error>
+🌉⚠️ [extender] activation pacing will not survive a restart: no state directory: <error>
+```
+
+- `activation started` is logged when the direct slot has signed in and the activation attaches. Until then the status reads "waiting for the direct slot to sign in". It stops with the direct slot (`provider direct off`) and starts again with `provider direct on`.
+- `activation try N worked` / `is now activated` / `failed` are the outcome lines. `⛔` means the platform answered and said no (its reason is quoted); `❌` is any other failure (the request failed, no public address on that family, tcp 443 not answering). The first failure of a family adds the hint to check inbound TCP 443 and that the host has a public address of that family.
+- The `IPv4 ⛔  IPv4 not activated: ...` line is the reminder, at most every five minutes while a family is not activated. It names the tries so far, the reason, and when the next try is. It reaches the RAM log and the important log, but not the events log. A family with no per-family api host is shown as `IPv0` (one shared post covers both). The marks after the bridge are `✅` activated, `⛔` the platform said no, `❌` the last try failed, `⏳` nothing tried yet.
+- The platform limits how often it will probe a host. A refusal can carry a wait (`retry_after`); the activation honours it and backs off, doubling up to six hours (or waits 12 hours when an unactivated family's TCP 443 is unreachable). A host that keeps failing posts about three times per family in its first hour, so do not restart the provider hoping to speed it up.
+- A family that never passes is normal for a host with no public address of that family (IPv6 on a box with only IPv4), or behind NAT without a port forward. That is the platform's answer, not a bug.
+- `key belongs to ANOTHER network` means the identity file was copied. Delete `~/.urnetwork/.provider.extender.key` (with the provider stopped) and start again.
+- The activation keeps its schedule in `~/.urnetwork/extender_pacing.json`, so a restart or reboot resumes the cadence instead of asking both families at once. If it cannot be read or written, these lines appear:
+
+```
+🌉 [extender]activate pacing load err = <error>
+🌉 [extender]activate pacing load timed out after 2s, starting fresh
+🌉 [extender]activate pacing v4 cleared: <why>
+🌉 [extender]activate pacing save err = <error>
+```
+
+Lower-level activation lines, useful when a refusal needs explaining:
+
+```
+🌉 [extender]activate run = 8c4e941f787b5996 start = 2026-11-07T01:34:56Z previous exit = ""
+🌉 [extender]activate hello err = <error>
+🌉 [extender]activate address 203.0.113.5 -> 203.0.113.9
+🌉 [extender]activate resumed after 2h0m0s asleep
+🌉 [extender] activate v4 refused carriers=dns,quic,tcp api=... last_remote=... elapsed=1s attempts=1 retry_after=1m35s error=<reason>
+🌉 [extender]activate v4 probe stopped at forward on port 443: timeout after 500ms with 500ms of the budget left when it started
+🌉⚠️ [extender] IPv4 is active, but the platform left out udp 443 (quic) after its probes. Check the host firewall and any cloud security group; the next renewal will retry. Probe details: quic:443 after 6.4s (6.4s left): no answer
+🌉✅ [extender] IPv4: the platform now accepts udp 443 (quic) after renewal.
+```
+
+- `address A -> B` means the address the platform sees for this host changed; the activation is posted again.
+- `probe stopped at <step>` and the warning's probe details come from the platform. A carrier left out does not stop the host being listed; it is not offered to clients. Check the host firewall and any cloud security group. The health line repeats the carrier state, and a ✅ line reports when a renewal accepts it.
+
+### Health line and the tally
+
+```
+🌉❤️ [health][extender] serving | tcp 443 bound, udp 443 bound, dns 4053 bound | IPv4 ACTIVE 203.0.113.5; tcp 443 bound, accepted by the platform; udp 443 bound, left out by the platform (probe failed); dns 4053 bound, left out by the platform (probe failed) | IPv6 not active (failed): no public IPv6 address, next try 17:23; tcp 443 bound, platform status unknown; udp 443 bound, platform status unknown; dns 4053 bound, platform status unknown | clients now 2, requests served 24h 120, 7d 800, lifetime 5000
+🌉❤️ [health][extender] tcp unavailable | tcp 443 DOWN (address already in use), udp 443 DOWN, dns 4053 DOWN | tcp 443 is down, so this host is NOT listed and gets no clients | IPv4 not active (held until tcp 443 is bound) | IPv6 not active (held until tcp 443 is bound) | clients now 0, requests served 24h 0, 7d 0, lifetime 0
+🌉❤️ [health][extender] OFF: turned off by control socket (urnet-tools extender off). Turn it back on with: urnet-tools extender on | served 24h 120, 7d 800, lifetime 5000 requests
+🌉⚠️ [extender] the saved request tally /home/user/.urnetwork/extender_tally.json could not be read (<error>); counting from zero. The file will be replaced.
+🌉⚠️ [extender] could not save the request tally to /home/user/.urnetwork/extender_tally.json: <error>
+```
+
+- The `[health][extender]` line is written with the other `[health]` lines, about every five minutes. It reads left to right: role state, the three ports, each address family, then the clients. `bound` means a local socket exists; each family's carrier state says whether the platform accepted it, left it out or has not supplied a known verdict.
+- `ACTIVE` means the platform listed this host on that family and the listing has not expired. A listing that expires without being renewed reads `not active (failed): the platform's listing of this host expired at ...`.
+- `held until tcp 443 is bound` means the activation is waiting for the port, not failing.
+- `clients now` is connections open over every carrier at this moment.
+- `requests served` counts requests the extender handled over the last 24 hours, 7 days, and its lifetime, kept across restarts in `~/.urnetwork/extender_tally.json`. It counts relayed forwards and directory feed requests, minus any that were refused. It includes the platform's own activation check (one real forward per activation per family), so an idle host reads a few above zero. It does **not** count ordinary web requests to port 443 (scanners and browsers are answered like a plain website) or latency probes.
+
+---
+
 ## 💓 Health Heartbeat
 
 ```
 [health][build] v3.23.0-fix.31.8 profile=auto host=node-a
 [health] uptime=15m0s profile=auto heap=80MiB sys=255MiB goroutines=2156 connections=998 proxies=1150
 ```
+
+With the extender on, a `🌉❤️ [health][extender]` line follows each tick (ports, each address family, clients and requests served). See [Extender](#-extender-extender-healthextender).
 
 The `[health][build]` line leads every heartbeat tick. It exists so a log tail
 or a pasted excerpt identifies the build that produced it: the startup banner
@@ -567,14 +706,14 @@ steps.
 In addition to the main `[health]` line, when running with a proxy list the provider emits proxy health lines:
 
 ```
-[health][proxies] up=1193 down=7 dead=4 degraded=3 recovered=5 lost=0 lifetime_recovered=51 lifetime_lost=39
+[health][proxies] up=1193 dead=4 degraded=3 recovered=5 lost=0 lifetime_recovered=51 lifetime_lost=39
 [health][proxies] dead: proxy[112] (203.0.113.11:1081), proxy[266] (203.0.113.14:1081), ... (+2 more)
 [health][proxies] degraded: proxy[49] (203.0.113.16:1081), proxy[1037] (203.0.113.17:1081), proxy[660] (98.76.54.32:1081)
 ```
 
 | Field | Meaning |
 |---|---|
-| `up` / `down` | Current proxy state (`up` agrees with `proxies=N`). |
+| `up` | Proxies up now (agrees with `proxies=N`). Down proxies are `dead` plus `degraded`. |
 | `dead` | Proxies that have never successfully authenticated (trustworthy after ~1h). |
 | `degraded` | Proxies that worked before but are currently down. |
 | `recovered` / `lost` | Down->up and up->down transitions since the last heartbeat. |
@@ -829,10 +968,12 @@ Persists the current billable transfer rate to `~/.urnetwork/billable_rate` on a
 ## 📑 Contract Lifecycle
 
 ```
-[contract] acquired size=256 KiB destination=0142...c3a9
-[contract] denied = insufficient allowance destination=0142...c3a9
-[contract] closed acked=198 KiB allotted=256 KiB util=77% destination=0142...c3a9
+[contract] acquired | proxy[3] (203.0.113.22:1081) size=256 KiB destination=0142...c3a9
+[contract] denied | proxy[3] (203.0.113.22:1081) = insufficient allowance destination=0142...c3a9
+[contract] closed | proxy[3] (203.0.113.22:1081) acked=198 KiB allotted=256 KiB util=77% destination=0142...c3a9
 ```
+
+The provider names the proxy a contract belongs to after a vertical bar, set off from the verb: `acquired`, `denied`, `closed` and `checkpointed` (the line a close report prints when it is sent as a checkpoint instead of a final close) all read `[contract] <verb> | proxy[<index>] (<address>)`, and a direct slot reads `proxy[0] (direct)`. The bar is the only change from earlier releases, which joined the proxy to the verb with a space. A contract manager with no proxy description prints no bar and no proxy.
 
 A contract is the platform's bandwidth grant for relaying a client's traffic. These lines bracket a contract's life:
 
@@ -898,6 +1039,7 @@ instance_id: 019e2d67-5a73-4bb3-6661-df9b5c595003
 ```
 [INFO] Checking proxy configuration
 [INFO] proxy.txt found; adding proxy
+[INFO] Proxy configuration replaced from proxy.txt
 added server 203.0.113.22:1081 (91***rn/cf***9m)
 Using 1000 proxy servers:
   proxy[0] 203.0.113.18:1081 (91***rn/cf***9m)
@@ -905,11 +1047,14 @@ Using 1000 proxy servers:
   ...
 ```
 
+- Without a mounted `/app/proxy.txt` a container logs `[INFO] No proxy.txt found; kept existing proxy configuration` (the saved configuration on the state volume is untouched) or `[INFO] No proxy.txt found; none configured`.
+- A proxy import that could not complete logs a `[WARN]` line. Examples include `Proxy staging failed; kept existing configuration` and `Proxy staging failed; none configured`. For example, a failed provider import logs `[WARN] Proxy replacement failed: provider import command failed; kept existing configuration` or `[WARN] Proxy replacement failed: provider import command failed; none configured`. With a usable saved configuration the start then logs `[WARN] Proxy import failed; kept the existing configuration` and carries on. With none, it logs `[ERROR] Proxy import failed and no configuration is saved; refusing to start without the mounted proxy` and the container stops.
+- A source that cannot be fetched also gets `[proxy][url] fetch failed for <host/path>: <cause> (skipping this cycle)`, where the cause is the error itself (a timeout, a DNS failure, an unexpected status) with the request URL removed. The cycle headline only counts `N failed`, so this line is the only record of why; it is kept in the important buffer, so it survives the main log rolling over.
 - Each `added server` line confirms a proxy was registered successfully
 - Credentials are partially redacted in logs (`***`)
 - `Using N proxy servers:` summarizes the loaded pool with index assignments
-- Without `/app/proxy.txt`, startup logs `[INFO] No proxy.txt found; skipping proxy`.
-- The current startup script removes `~/.urnetwork/proxy` before checking for `/app/proxy.txt`; with no mounted file, it clears the saved file-proxy configuration.
+- Without `/app/proxy.txt`, startup logs `[INFO] No proxy.txt found; kept existing proxy configuration` when a saved config exists, or `[INFO] No proxy.txt found; none configured` when none does.
+- Without `/app/proxy.txt`, the startup script keeps the saved `~/.urnetwork/proxy` configuration. It only removes stale `.proxy-import.*` staging directories older than ten minutes.
 
 ### Public IP checker and password-login debug output
 
@@ -924,7 +1069,7 @@ Using 1000 proxy servers:
 
 The success or warning reports the `curl | sh` pipeline result. It does not separately prove that the download succeeded.
 
-When `DEBUG=true`, the password-login path prints `DEBUG: USER_AUTH=`, `DEBUG: PASSWORD=`, `DEBUG: AUTH_EXIT_CODE=` and `DEBUG: AUTH_OUTPUT=` followed by their values. The first two contain the credentials. Treat the output line as sensitive too, and do not share these logs.
+When `DEBUG=true`, the password-login path prints `DEBUG: USER_AUTH set=` and `DEBUG: PASSWORD set=`, each with its length, then `DEBUG: AUTH_EXIT_CODE=` and `DEBUG: AUTH_OUTPUT=`. The credential values are not printed. `DEBUG: AUTH_OUTPUT=[redacted]` replaces the output when it echoes a credential. The lengths still reveal something about the credentials, so do not share these logs unedited.
 
 ### `proxy.state` reconciliation
 
@@ -1092,7 +1237,7 @@ These lines describe the native direct identity's transport group and the H1+/H3
 [ipv6] v4 h1 connected carrier=websocket remote=...
 [ipv6] v6 h1 session ended lived=...
 [h3] auto: 4 -> 8 proxies get the fallback transports (memory pressure 0.22, capacity 8)
-[h1plus] last 10m: attempts=330 accepted=328 websocket=2 fallbacks(rejected=2 invalid=0 io=0 proxy=0) handshake_failures=0 auth_failures=0 avg_handshake=186ms messages=48210 bytes=61MiB flushes=9012 errors(read=3 write=1) largest_message=15999B
+[h1plus] last 10m: attempts=330 accepted=328 websocket=2 fallbacks(rejected=2 invalid=0 io=0 proxy=0) handshake_failures=0 handshake_classes(none) auth_failures=0 avg_handshake=186ms messages=48210 bytes=61MiB flushes=9012 errors(read=3 write=1) largest_message=15999B enabled=true
 ```
 
 | Message | Meaning |
@@ -1103,7 +1248,7 @@ These lines describe the native direct identity's transport group and the H1+/H3
 | `ip-version <old> -> <new>` | The operator changed `ip_version`; the group is re-pinning break-before-make. |
 | `[ipv6] v4\|v6 h1 connected ...` / `session ended ...` | Per-family platform session lifecycle, with the carrier, remote address and close cause. |
 | `[h3] auto: ...` | The auto controller changed how many proxies get the fallback transports, with the memory pressure and capacity that decided it. |
-| `[h1plus] last 10m: ...` | Ten-minute summary of H1 dials: upgrades accepted, websocket fallbacks and their reasons, handshake and auth failures, messages, bytes, flushes and read/write errors. |
+| `[h1plus] last 10m: ...` | Ten-minute summary of H1 dials: upgrades accepted, websocket fallbacks, handshake and auth failures, messages, bytes, flushes and read/write errors. `handshake_classes(none)` means no handshake failures in the interval; otherwise the classes are `timeout`, `tls`, `proxy_connect`, `auth`, `upgrade_rejected`, `io` and `other`. These partition `handshake_failures`. |
 
 ## 🐌 Proxy Startup Pace Monitor
 
@@ -1173,6 +1318,17 @@ Goroutine and heap profiles taken on the way into a stall (see [Configuration](C
 
 ---
 
+## Release update and metrics warnings
+
+| Message | Meaning |
+|---|---|
+| `WARNING: extender capability missing or unverified` | The provider binary swap could not confirm `cap_net_bind_service`. Follow the command in the warning if the extender needs privileged ports. |
+| `WARNING: extender capability blocked by the process bounding set` | The process cannot apply the bind capability within its current bounding set. Check the host or container capability configuration. |
+| `WARNING: blocked file has other capabilities or unrecognized flags; refusing to remove them` | Removing the blocked bind capability could erase other file capabilities. The shell installer stops rather than remove them. |
+| `WARNING: could not remove blocked file capability; provider may not start` | The shell installer could not remove the blocked capability. It stops the update; inspect the file capabilities and permissions before retrying. |
+| `[metrics] disabled by URNETWORK_METRICS` | The environment disables the Prometheus listener. |
+| `[metrics] enabling Prometheus /metrics on` | Startup is attempting to bind the environment-selected address or automatic setting. A following `[metrics] listener failed:` reports a bind failure. |
+
 ## 🔑 Stored Identities (`[hot-restart]`, `[jwt-store]`, `[jwt-renew]`, `[proxy][identity]`)
 
 A provider keeps one client login per proxy in `~/.urnetwork/.client_jwts.json` so a restart reuses the same client id instead of minting a new one and losing that identity's history. These lines say what happened to those logins.
@@ -1183,6 +1339,7 @@ A provider keeps one client login per proxy in `~/.urnetwork/.client_jwts.json` 
 | `[hot-restart] no stored client identities found` | An empty store: every proxy mints a fresh identity on its first sign-in. Expected on a first start, a warning after a restart. |
 | `[hot-restart] <key>: stored client JWT expired, renewed identity <id>` | The saved login had aged out and was renewed under the same client id. The identity and its history survive. |
 | `[hot-restart] <key>: network_id mismatch ... minting fresh` | The saved login belongs to a different network (for example after switching accounts), so it is not reused. |
+| `[jwt-store] <write-or-skip> site=<site> op=<op> entries=<n> added=<n> updated=<n> removed=<n> unchanged=<n> bytes=<n> suppressed=<n>` | A store write or skipped unchanged rewrite, with the caller and change counts. Repeated causes are rate-limited; `suppressed` counts held-back lines. Tokens are not printed. |
 | `[jwt-store] corrupt ..., starting fresh` | The store file could not be read. A snapshot of the unreadable bytes is taken first (the `snapshot saved` line), then every proxy mints fresh. |
 | `[jwt-store] snapshot saved` / `snapshot ... failed` / `failed to prune old backup` | Pre-restart copies of the store. Failures are warnings only and do not stop the provider. At most 10 snapshots are kept. |
 | `[jwt-store] reused client identity ... never authenticated ... evicted` | A reused login drew 5 refusals that count — `ProxyAuthRejectionCount` reaches 5, so only transport-authentication refusals, not timeouts — without ever coming up, which is how a revoked identity looks. Eviction is off unless `URNETWORK_EVICT_REVOKED_IDENTITIES=1`, and it never runs while the backend is degraded: a timeout or an overloaded gateway says nothing about the identity. When it is on, the login is removed so the next attempt mints a fresh one. |
@@ -1318,6 +1475,9 @@ These explain a proxy that is not signing in. Per-attempt `[t]auth error` lines 
 
 | Message | Meaning |
 |---|---|
+| `[proxy][cleanup] warning: could not persist down_since changes to proxy.state` | The reaper could not save updated degraded down clocks. Check the state directory and disk. |
+| `[proxy][cleanup] warning: unparseable or negative degraded_cleanup_threshold` | The configured window is invalid, so degraded eviction stays off. |
+| `[proxy][cleanup] warning: trim cap` | The desired proxy set could not be read while a trim cap applies. The pass skips degraded eviction rather than guessing which members are held. |
 | `[proxy][cleanup] automatically removed N ...` | The URL-source reaper removed proxies that stayed dead, inactive or degraded past the threshold from `proxy_url.json`. `scope` is `url` (only URL-sourced) or `all`. |
 | `[proxy-quality] dropped N under-performing proxies` | The degraded-proxy reaper ranks degraded proxies by lifetime contribution (traffic and contracts acquired) and released the worst ones, keeping the best. |
 | `[hourly-maintenance] reconnecting stalled transports` | Once an hour the provider nudges transports that are down, dead, degraded or still connecting to reconnect without a restart. The counts are the health snapshot at that moment. |
