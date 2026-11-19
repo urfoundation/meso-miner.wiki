@@ -131,6 +131,12 @@ operator most needs the log to explain why their setting did not take:
 > Reads are deliberately silent. `urnet-tools status` polls `get` on every
 > invocation, so logging reads would bury the writes that matter.
 
+### UDP coverage in top and status
+
+The UDP row counts online proxies in the up or degraded state. `ok` has a working relay with matching TCP exit. `no relay` (`no-rel` in narrow `top` views) has no working relay. `mismatch` (`diff` in narrow `top` views) has a different UDP exit. `unknown` (`unk` in narrow `top` views) has a working relay and no known TCP exit. `unchecked` has no current result. The counts sum to online proxies.
+
+Checked is ok + no relay + mismatch + unknown. `ok/checked` and `ok/online` show the share of ok proxies in each total. A zero denominator shows `n/a`. Compact `top` panels show only the counts row. When the field is omitted, the UDP row is omitted.
+
 ---
 
 ## 🧠 Adaptive GC Governor (pressure monitor)
@@ -258,7 +264,7 @@ Before a proxy is allowed to carry H3 or its identity's client UDP (DNS, STUN, Q
 | `udp relay works (exit X) but the tcp exit could not be learned (<error>); h3 and client udp allowed, checking again soon` | The UDP side is fine and TCP could not be measured at that moment, so H3 and client UDP are allowed provisionally and the check repeats. Not a refusal. |
 | `client udp refused: <reason> (N since the last line for this proxy)` | A client UDP flow on this identity was refused: `no-relay` or `exit-mismatch` from the check above, `association failed` when the proxy would not open a UDP association for that flow in 15 seconds, or `ipv6 destination`. Printed at most once every 10 minutes per proxy and reason; N counts the refusals since the previous line. A refused flow is never sent from the host's own address instead. |
 
-None of these is an error, and none stops the proxy serving: a proxy that fails the check is simply not offered for H3, and its identity carries TCP only. To carry its clients' UDP, a proxy must support SOCKS5 UDP ASSOCIATE and exit UDP from the same address as TCP. Client UDP to IPv6 destinations is not relayed (the check only proves IPv4), so clients get a fast unreachable and fall back to IPv4. Proxied identities close a UDP flow after 120 seconds with no traffic in one direction, since each flow holds a connection on the proxy. A proxy that flips between lines is one whose UDP path is intermittent, and the last line is the common one on a slow or filtered network.
+None of these is an error, and none stops the proxy serving. Proxies are never rejected or graded down for lacking UDP. Only client UDP and QUIC flows are refused through a proxy proven not to relay. Background sweeps also check online proxies. A check that runs over 20 seconds counts as unknown and the relay attempt is allowed. The probe state file is written in the background at most every 2 seconds. Shutdown can request an immediate flush. To carry its clients' UDP, a proxy must support SOCKS5 UDP ASSOCIATE and exit UDP from the same address as TCP. Client UDP to IPv6 destinations is not relayed (the check only proves IPv4), so clients get a fast unreachable and fall back to IPv4. Proxied identities close a UDP flow after 120 seconds with no traffic in one direction, since each flow holds a connection on the proxy. A proxy that flips between lines is one whose UDP path is intermittent, and the last line is the common one on a slow or filtered network.
 
 ---
 

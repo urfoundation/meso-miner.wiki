@@ -257,6 +257,7 @@ Because a series continues instead of resetting, `rate()` or `increase()` comput
 | `urnet_proxy_graded_recent` | gauge | | Proxies graded in the last hour |
 | `urnet_proxy_graded_stale` | gauge | | Proxies with an older grade |
 | `urnet_proxy_auth_failures` | gauge | | Auth failures summed over current proxies |
+| `urnet_proxy_udp_proxies` | gauge | `state` | Online proxies by cached UDP check result: `ok`, `no_relay`, `mismatch`, `unknown`, `unchecked` |
 | `urnet_url_proxy_grades` | gauge | `tier` | URL-sourced proxies by grade |
 | `urnet_url_proxy_ungraded` | gauge | | URL-sourced proxies not yet graded |
 | `urnet_contracts_total` | counter | `result` | Contract outcomes since start, persisted across restarts |
@@ -307,3 +308,4 @@ An extender host exports one series per carrier (`tcp-443`, `udp-443`, `udp-4053
 | `urnet_extender_carrier_refused_total` | counter | `carrier`, `stage` | Refusals by carrier and the stage that refused them |
 | `urnet_extender_carrier_bytes_total` | counter | `carrier`, `direction` | Bytes this extender relayed by carrier. `direction="ingress"` is from clients and `egress` is to clients. These are relayed bytes, not earnings: the network credits contracts |
 | `urnet_extender_carrier_connections` | gauge | `carrier` | Connections this extender is relaying now |
+| `urnet_extender_dns53_state` | gauge | `state` | 1 for the current state of dns port 53 (`bound`, `address_already_in_use`, `permission_denied`, `unknown`, `disabled`, `pending`, `not_requested`) |
