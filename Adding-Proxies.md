@@ -15,6 +15,9 @@ file with one proxy per line. Each line is `host:port` or `host:port:user:pass`.
 Passwords containing an `@` sign are supported when using standard URL format
 (`socks5://user:pass@host:port`).
 
+Proxy addresses (`host:port`) may appear in logs and status output. Credentials
+and URL query tokens are redacted from those outputs.
+
 ## The universal sequence
 
 Install the provider and authenticate first. Then load your proxy file:
