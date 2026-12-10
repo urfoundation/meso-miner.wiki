@@ -118,6 +118,10 @@ operator most needs the log to explain why their setting did not take:
 ```
 ❌ [control] set profile=nope rejected: unknown profile
 ❌ [control] set gogc=50 failed to persist, rolled back: no space left on device
+❌ [control] set colour=blue rejected: unknown control key "colour"
+❌ [control] set gogc=50 refused: the control queue <file> in state directory <dir> holds overrides this process already applied and cannot be rewritten (<error>); the change was refused and not applied. Fix the state directory and repeat the command
+❌ [control] clear gogc refused: ...
+❌ [control] audit on refused: ...
 ⚠️ [control] set gomemlimit=2GiB (was 1GiB) persisted but live apply failed, takes effect on restart: ...
 🔒 [control] rejected connection: peer uid does not own this provider
 ```
@@ -126,7 +130,8 @@ operator most needs the log to explain why their setting did not take:
 |---|---|
 | `set <key>=<value> (was <old>)` | Applied and persisted. `unset` as the old value means the key had no prior setting. |
 | `cleared <key> (was <old>)` | Key removed, default restored. |
-| `rejected` | Validation refused the value. Nothing changed. |
+| `rejected` | Validation refused the value, or the key is unknown. Nothing changed. For an unknown key, check the spelling and that the tool and the provider are the same version. |
+| `set` / `clear` / `audit` `refused: <reason>` | The provider could not rewrite an old queue file, so it did not apply this command. See `still cannot be saved` below. Fix the permissions or the disk space of the state directory, then send the command again. |
 | `failed to persist, rolled back` | The write failed and the in-memory value was reverted, so the log and the daemon agree. |
 | `persisted but live apply failed` | Stored, but the running process could not adopt it. It takes effect on the next restart. |
 
@@ -158,6 +163,13 @@ The provider holds the queue lock until the new value is saved. It then releases
 | `<key> supersedes <n> unapplied queued override(s) for the same key` | A socket write recorded that it replaces older queued values for this key that the provider could not commit yet. They are not replayed at a later start. |
 | `dropped the queued override(s) for the key(s) this change writes from pending_overrides.json: the socket value is newer` | A socket write removed the older queued ops for its keys from the queue file and left every other op in place. |
 | `failed to acquire pending_overrides.json lock, skipping merge` | The provider could not take the client's lock, normally a permission problem on the state dir. The queue is left for the next start. |
+| `failed to create <dir> dir, skipping merge` | The state directory could not be created, so no queued setting was applied. Check the permissions of the home directory. |
+| `failed to encode` / `failed to write` / `failed to replace pending_overrides.rejected.json` | A refused setting could not be archived, so it stays in the queue. Check the disk space and permissions of the state directory. |
+| `control socket listening <duration> after the queue merge` | The whole startup span, not just the gap after the merge: the clock starts just before the startup merge and stops once the socket is bound and the second queue read and its live effects have run, so the number includes the startup merge and the second read. An op written to the queue before that second read is applied there when the provider takes the queue lock: a live key (the tuning knobs, `/metrics`, the extender carriers and the rest of the live set) takes effect then, and a restart-only key is stored for the next start. If the provider cannot take the lock it logs `failed to acquire pending_overrides.json lock, skipping merge` and leaves the queue for the next start. A command it refuses logs `rejected queued override (key=<k> op=<set\|clear>)` and is then archived in `pending_overrides.rejected.json` (see that line above for a failed archive write). The listening line still prints in both cases, so its duration does not mean the queue was read. The tool only queues while discovery sees no running provider, and a change sent while discovery sees the provider running but before its socket answers is refused with an error, not queued. When discovery reports the provider stopped and the socket dial fails, the tool queues the change, and the second read applies it only if that write lands before the read. The tool can pause before it takes the queue lock, so the provider can finish the second read first. The change then stays queued until a later start, and the tool does not try the socket again after it queues. |
+| `queued <set\|clear> <key>: live apply failed, takes effect on restart` | The re-read at listen time stored the setting, but the running process could not adopt its live part. The value is persisted, so the next restart applies it. |
+| `carrier live apply failed` | The extender role could not be replaced after the setting changed. The stored value still applies on the next start. |
+| `not appending to pending_overrides.rejected.json: it is not readable as a list of rejected overrides` | That file was left untouched for inspection. The values of the batch still apply and the claimed file stays until the refusals can be archived. |
+| `not appending to pending_overrides.rejected.json: the archive cannot be read` | The archive could not be read, so it was left untouched rather than overwritten. The values of the batch still apply and the claimed file stays until the refusals can be archived. |
 | `failed to claim pending_overrides.json, leaving it in place to retry next start: <error>` | The rename failed. When 8 claimed files that could still apply are already in the state directory, the error says `8 unapplied claimed queue files are already live in <dir>, at the bound of 8` and the queue waits. The queue file is not lost and the next merge tries again. |
 | `claimed <queue file> as <claimed file> but could not sync <dir>: <error>` | The queue was renamed to its claimed name and the running process still applies the batch. The directory sync failed, so after a power loss or system crash the claimed name is not guaranteed to survive. Check both `pending_overrides.json` and the claimed files before you decide whether the batch will be applied. |
 | `<error>, leaving <file> in place for inspection` | The provider cannot tell whether this claimed file was already applied, or it cannot read it, or the queue file is malformed. Nothing newer is applied over it. Batches that precede it are still applied. The line prints once per process. |
@@ -167,19 +179,12 @@ The provider holds the queue lock until the new value is saved. It then releases
 | `keeping the claimed override files whose refusals are not archived yet: <error>` | The drain checked `pending_overrides.rejected.json` once and found it unusable (it cannot be read, or it is not a list of rejected overrides). It prints one line for all kept files and does not try the archive again for each file. The values still apply. The line prints once per process. |
 | `could not archive the refused overrides from <claimed file> (<error>); committing the batch and keeping the claimed file until the refusals are archived` | The archive check passed but the write of this batch failed. The values still apply. The provider keeps the claimed file until the refusals are archived. |
 | `applied queued overrides but kept the claimed queue file <path>: its refusals are not archived yet, and its receipt stops a replay` | The batch is applied and its receipt is saved. The claimed file stays only as the record of the refusals. |
-| `applied queued overrides but could not remove the claimed queue file <path>; its receipt stops a replay and the next merge removes it: <error>` | The batch is applied and its receipt is saved, but the delete failed. The file is harmless and the next merge removes it. |
-| `could not restore the queued overrides in <queue file> after a failed change: <error>` and `could not clear <queue file> after a failed change: <error>` | The socket command's own save failed and the provider could not put the queue back as it was. A failed command normally leaves the queued value in place. After one of these lines the queued value for the changed key may be gone. Read `pending_overrides.json` and queue again any change that is missing. |
+| `applied queued overrides but could not remove the claimed queue file <path>; its receipt stops a replay and the next merge removes it: <error>` | The values are applied and saved, but the file could not be deleted. The next merge deletes it without applying it again. |
+| `could not restore the queued overrides in <queue file> after a failed change: <error>` and `could not clear <queue file> after a failed change: <error>` | A socket write failed to save and the provider could not put the queue file back as it was. The queue file stays as the drain left it. |
 | `keeping the claimed queue file <path>: its refusals are not archived yet: <error>` | The archive check passed, but a later merge could not write the refusals of this kept file. The provider retries the file at each later drain. The line prints once per kept file and process. |
 | `removed the claimed queue file <path>, already applied` | A later merge archived the refusals, or found a receipt for a file an earlier run left behind, and deleted the file without applying it again. |
-| `applied queued overrides but could not remove the claimed queue file <path>; its receipt stops a replay and the next merge removes it: <error>` | The values are applied and saved, but the file could not be deleted. The next merge deletes it without applying it again. |
 | `removed the claimed queue file <path> but could not sync <dir>: <error>` | The running process deleted the file, but the directory sync failed, so a power loss or system crash can bring the file back. If the provider then stops applying queued changes at that file and names it in the log, remove the file. |
 | `could not remove the claimed queue file <path> whose receipt is already persisted: <error>` | A later merge could not delete a claimed file whose batch is already applied. The file stays and does no harm. |
-| `could not restore the queued overrides in <queue file> after a failed change: <error>` and `could not clear <queue file> after a failed change: <error>` | A socket write failed to save and the provider could not put the queue file back as it was. The queue file stays as the drain left it. |
-| `control socket listening <duration> after the queue merge` | The whole startup span, not just the gap after the merge: the clock starts just before the startup merge and stops once the socket is bound and the second queue read and its live effects have run, so the number includes the startup merge and the second read. An op written to the queue before that second read is applied there when the provider takes the queue lock: a live key (the tuning knobs, `/metrics`, the extender carriers and the rest of the live set) takes effect then, and a restart-only key is stored for the next start. If the provider cannot take the lock it logs `failed to acquire pending_overrides.json lock, skipping merge` and leaves the queue for the next start. A command it refuses logs `rejected queued override (key=<k> op=<set\|clear>)` and is then archived in `pending_overrides.rejected.json` (see that line above for a failed archive write). The listening line still prints in both cases, so its duration does not mean the queue was read. The tool only queues while discovery sees no running provider, and a change sent while discovery sees the provider running but before its socket answers is refused with an error, not queued. When discovery reports the provider stopped and the socket dial fails, the tool queues the change, and the second read applies it only if that write lands before the read. The tool can pause before it takes the queue lock, so the provider can finish the second read first. The change then stays queued until a later start, and the tool does not try the socket again after it queues. |
-| `queued <set\|clear> <key>: live apply failed, takes effect on restart` | The re-read at listen time stored the setting, but the running process could not adopt its live part. The value is persisted, so the next restart applies it. |
-| `carrier live apply failed` | The extender role could not be replaced after the setting changed. The stored value still applies on the next start. |
-| `not appending to pending_overrides.rejected.json: it is not readable as a list of rejected overrides` | That file was left untouched for inspection. The values of the batch still apply and the claimed file stays until the refusals can be archived. |
-| `not appending to pending_overrides.rejected.json: the archive cannot be read` | The archive could not be read, so it was left untouched rather than overwritten. The values of the batch still apply and the claimed file stays until the refusals can be archived. |
 | `❌ set <key>=<value> refused: cannot lock the control queue <file> in state directory <dir>: <error>` or `... refused: the control queue <file> in state directory <dir> holds overrides this process could not settle or rewrite: <error>` | The provider could not lock the queue, could not read the queue file, or could not rewrite it. A queue file that is not valid JSON does not cause a refusal. That one command is refused and the error names the queue file and the state directory. The same error comes back for `clear` and `proxy audit`. Reads keep answering and the provider keeps serving. |
 | `❌ [control] set <key>=<value> refused: the control queue <file> in state directory <dir> cannot settle this change: the claimed override files cannot be listed, so nothing older can be proven gone: <error>` | The provider could not list the claimed override files in the state directory, even after one retry. It cannot prove that no older queued value survives, so it refuses the command and applies nothing. The same error comes back for `clear` and `proxy audit`. Check that the provider user can read and search the state directory, and that the provider has not run out of open files (`too many open files`). Send the command again once the directory can be listed. |
 | `🔒 rejected connection` | A peer that does not own this provider tried to use the control socket. |
@@ -187,6 +192,8 @@ The provider holds the queue lock until the new value is saved. It then releases
 > [!NOTE]
 > Reads are deliberately silent. `urnet-tools status` polls `get` on every
 > invocation, so logging reads would bury the writes that matter.
+
+The provider applies an accepted live setting as soon as it reads it from the startup queue. It stores an accepted restart-only setting for the next start. If a live change fails, the provider logs the error and keeps the saved value for the next start.
 
 ### UDP coverage in top and status
 
@@ -242,6 +249,7 @@ The former `[eco]` memory monitor lines are retired. Their host available RAM si
 | `[thrash] detected but NOT restarting: <reason>` | The swap-thrash watchdog sees the box thrashing and declined to restart the provider, and says why. It logs once per reason code until the reason changes. `self-heal is off` means no automatic restart runs and the operator must act. `a hot-swap is draining` waits for the hot-swap. `no-supervisor` means nothing is known to restart a self-exit (no systemd, and not a container), so it did not exit. `state directory holding thrash_cap.json is not writable` or `timed out probing the state directory` (`persist-failed`) means the anti-loop record could not be proven durable within the timeout, so it did not exit. See [Swap-thrash watchdog](Configuration#swap-thrash-watchdog). |
 | `[oomcap] shadow` / `applied` | The OOM-aware start cap. When a process in this provider's own cgroup subtree was OOM-killed since the previous start (same boot, higher `oom_kill` counter in the parent cgroup's `memory.events`, which is hierarchical and, unlike the service's own cgroup, survives a restart; a reboot is never blamed, and another workload's kill elsewhere on the host is not counted). The counter covers the PARENT cgroup's subtree, which for a system unit is `/system.slice` and therefore includes other services and, with the systemd Docker driver, other containers on the same box; a kill in a sibling container can be counted here. Where no cgroup v2 `memory.events` can be read (cgroup v1, no cgroup), the host-wide `/proc/vmstat` counter is used instead, as before, so any workload's kill can count there, the next start runs 80% of the peak running proxies, never below max(50, desired/4), at most 3 reductions per 24h. The cap relaxes 10% for each clean 24h window since the last change, evaluated at START, so a long-running process keeps its cap until the next restart; a marker not seen running in the last 72h is never blamed (a heartbeat refreshes hourly while the process is up, so a long-running provider stays blamable; the counter may belong to other workloads once the process has actually been gone that long). `shadow` (default) only logs what it would do. **A Docker restart resets the counter**: with a private cgroup namespace the container gets a new subtree, so the first start after a container recreation sees a lower counter and never claims a kill. |
 | `[oomcap] cleared the automatic start cap` | The kill switch went off (or a start found it off), so the standing automatic cap is forgotten, not merely left unenforced. Without this, a cap set days earlier was still on disk and bound again the moment the switch went back on. The reduction history is kept. |
+| `[oomcap] warn: could not clear the automatic cap N (<error>)` | The saved cap could not be removed. It is not enforced while the mode is off. Check the permissions of the state directory. |
 | `[oomcap] mode on: automatic cap N (<source>) would shed about M of R running proxies on the next reload if this mode is still in force` | A live `urnet-tools set oom-cap on` predicts what it will cost: the cap and how many running proxies the next reload would drop. A later queued change in the same batch can replace the mode, so the line is a prediction. A mode switch that silently sheds a third of the pool reads as a mystery a day later. |
 | `[proxy][resources] effective RAM ceiling` | Once at startup: the RAM ceiling the provider tunes itself against (tier selection, soft memory limit, GC governor, headroom threshold, hot-swap gate) and which limit set it: the tightest cgroup `memory.max` or `memory.high` on the unit or an ancestor slice, a cgroup v1 limit, or the host's total RAM when nothing limits it. `memory.high` is a soft throttle below `memory.max`, so a unit that sets both reads the lower number. If a box tunes smaller than expected after an upgrade, this line says why. |
 | `[proxy][resources] warning` | At startup the limits this process runs under are short for the pool. Two separate checks, because the two numbers answer different questions. **Heap:** the finite `GOMEMLIMIT` is compared against the Go heap the pool needs (100 MiB plus about 0.65 MiB per proxy, sampled from running nodes after days of uptime; the average client share is already in that figure). This is logged after the tier and profile limits are applied, so it reports the limit actually in force, not one the tier code was about to replace. **Box:** the whole-process footprint (100 MiB plus about 0.9 MiB per proxy, RSS plus swap) is compared against the RAM the box gives the provider, minus a reserve of the larger of 300 MiB and 10% for the OS and other tenants. The two checks are separate on purpose: a pool can sit comfortably under its heap limit while already thrashing physical RAM. The footprint estimate includes swap while a cgroup `memory.max` does not, so a cgroup-capped box is the least validated case. The provider never changes these limits; it says what to change. |
@@ -303,7 +311,7 @@ The provider failed to authenticate a transport connection to the URnetwork plat
 
 ## 🛰️ Proxy UDP Relay Check (`[proxy][udp]`)
 
-Before a proxy is allowed to carry H3 or its identity's client UDP (DNS, STUN, QUIC, games), the provider checks that UDP actually relays through it and that it exits where TCP does. The check runs the first time either one is needed. One line is printed **per change of answer for an identity**, so a fleet of proxies produces one line each rather than one per attempt.
+The provider checks whether a proxy relays UDP and whether its UDP and TCP exits match. Each proxy slot runs the check when it starts, spread over a few seconds. The direct slot has no proxy, so it has no such check. The check result prints **once per change of answer for an identity**, so a fleet of proxies produces one line each.
 
 ```
 [proxy][udp] proxy[12] (198.51.100.7:1080) udp relay ok, exit 198.51.100.7 matches tcp; h3 and client udp allowed
@@ -319,9 +327,23 @@ Before a proxy is allowed to carry H3 or its identity's client UDP (DNS, STUN, Q
 | `udp exits from X but tcp from Y; h3 and client udp not used for this proxy` | UDP relays, but to a different exit than TCP. H3 and client UDP are withheld: the two protocols would present different addresses, so the identity would appear to change address. |
 | `no udp relay (<reason>); h3 and client udp not used for this proxy, tcp only` | UDP does not relay at all, usually a SOCKS or upstream that does not support it. The proxy still serves TCP, on the TCP transports only. Its clients' UDP is refused. |
 | `udp relay works (exit X) but the tcp exit could not be learned (<error>); h3 and client udp allowed, checking again soon` | The UDP side is fine and TCP could not be measured at that moment, so H3 and client UDP are allowed provisionally and the check repeats. Not a refusal. |
-| `client udp refused: <reason> (N since the last line for this proxy)` | A client UDP flow on this identity was refused: `no-relay` or `exit-mismatch` from the check above, `association failed` when the proxy would not open a UDP association for that flow in 15 seconds, or `ipv6 destination`. Printed at most once every 10 minutes per proxy and reason; N counts the refusals since the previous line. A refused flow is never sent from the host's own address instead. |
+| `client udp refused: <reason> (N since the last line for this proxy)` | A client UDP flow on this identity was refused: `no-relay` or `exit-mismatch` from the check above, `association failed` when a UDP association of the slot could not be set up or dropped, or `ipv6 destination`. Printed at most once every 10 minutes per proxy and reason. N counts the refusals since the previous line. A refused flow is never sent from the host's own address instead. |
 
-None of these is an error, and none stops the proxy serving. Proxies are never rejected or graded down for lacking UDP. Only client UDP and QUIC flows are refused through a proxy proven not to relay. Background sweeps also check online proxies. A check that runs over 20 seconds counts as unknown and the relay attempt is allowed. The probe state file is written in the background at most every 2 seconds. Shutdown can request an immediate flush. To carry its clients' UDP, a proxy must support SOCKS5 UDP ASSOCIATE and exit UDP from the same address as TCP. Client UDP to IPv6 destinations is not relayed (the check only proves IPv4), so clients get a fast unreachable and fall back to IPv4. Proxied identities close a UDP flow after 120 seconds with no traffic in one direction, since each flow holds a connection on the proxy. A proxy that flips between lines is one whose UDP path is intermittent, and the last line is the common one on a slow or filtered network.
+None of these is an error, and none stops the proxy serving. Proxies are never rejected or graded down for lacking UDP. A refused UDP flow never falls back to the host address. Background sweeps also check online proxies. The probe state file is written in the background at most every 2 seconds, and shutdown can request an immediate flush. To carry its clients' UDP, a proxy must support SOCKS5 UDP ASSOCIATE and exit UDP from the same address as TCP. Client UDP to an IPv6 destination is relayed only through a proxy that was measured to carry IPv6 over UDP, and only while `proxy_udp_ipv6` is on (the default). Proxied identities close a UDP flow after 120 seconds with no traffic in one direction, since each flow holds a connection on the proxy. A proxy that flips between lines has an intermittent UDP path.
+
+### What a proxy slot carries
+
+```
+[proxy][udp] proxy[12] (198.51.100.7:1080) udp goes through the proxy (SOCKS5 UDP ASSOCIATE)
+[proxy][udp] proxy[12] (198.51.100.7:1080) tcp only, no udp: <cause> (the proxy is checked again in 10s)
+```
+
+| Line | Meaning | Action |
+|---|---|---|
+| `udp goes through the proxy (SOCKS5 UDP ASSOCIATE)` | A check passed, so the slot carries UDP through the proxy. | None. |
+| `tcp only, no udp: <cause> (the proxy is checked again in <wait>)` | A check failed, or a UDP association failed or dropped. The slot closed its associations and carries TCP only until a later check passes. `<cause>` is a SOCKS5 reply or a short failure class. It never holds the proxy password. | None for a short outage. If one proxy repeats this line for hours, ask the proxy seller whether it supports SOCKS5 UDP ASSOCIATE. |
+
+Before the first check answers, a slot carries UDP on trust, with at most 4 unproven flows and 3 seconds to set each one up. Further flows are refused at once. The wait after a failure starts at 10 seconds and doubles to 30 minutes. A proxy that refuses the UDP command or its address type starts at 30 minutes and doubles to 3 hours. Each wait varies by up to 10 percent. A slot that carries UDP checks its proxy again about every 30 minutes. The wait goes back to the short end only after the slot has carried UDP for 10 minutes.
 
 ---
 
@@ -985,33 +1007,61 @@ The cumulative `urnet_*_total` counters are stored in `~/.urnetwork/metrics_coun
 
 A crash or hard kill loses at most the counts since the last 45-second write.
 
+### Last save of the lifetime totals
+
+A provider that stops or hands over in a hot swap saves the lifetime totals first. Each step has a time limit.
+
+```
+[metrics] lifetime collector did not stop within 5s before exit
+[metrics] proxy workers did not stop within 2s before final bandwidth sample
+[metrics] skipped final bandwidth sample: store is busy
+[metrics] lifetime store did not flush within 5s before exit
+[hotswap] provider workers did not stop within 5s, final lifetime sample may miss traffic
+```
+
+Each line means the last write did not finish. The saved totals are short by what the store gained since its last successful save, which is a few seconds when earlier writes worked. If this line prints at every stop, or write errors came before it, check the disk and compare the saved totals with what you expect.
+
+---
+
+## 🧾 Client Records (`[clients]`)
+
+```
+[clients] removed client_identities.json: this build keeps no record of single clients on disk
+[clients] could not remove the client_identities.json store an earlier build kept: <error>
+```
+
+| Line | Meaning | Action |
+|---|---|---|
+| `removed client_identities.json` | The provider deleted the client record that an earlier build kept. | None. |
+| `could not remove ...` | The delete failed. The line prints once per process and the provider keeps trying. | Delete `~/.urnetwork/client_identities.json` by hand, or fix its permissions. |
+
 ---
 
 ## ♾️ All-Time Lifetime Metrics (`[lifetime]`)
 
 ```
-♾️ [lifetime] all-time: pqe_opens=50 clas_opens=0 contracts_acquired=312 denied=41 proxies_recovered=51 lost=39 billable_total=842.1 GB
+♾️ [lifetime] all-time (since 2026-12-01 09:14 PST): post-quantum=50 classical=0 contracts_acquired=312 denied=41 proxies_recovered=51 lost=39 billable_total=842.1 GB (since 2026-12-01 09:14 PST)
 ```
 
-Emitted on the earning tick once any total is non-zero. Backed by `~/.urnetwork/lifetime_metrics.json` (atomic writes, 30-second flush throttle, final flush at shutdown). Counters are fed reset-guarded deltas from the existing live counters: a source counter restarting contributes zero for that tick rather than corrupting history; worst case (power loss) loses at most one throttle window of deltas. A corrupt state file resets stats rather than blocking the provider.
+Printed at most once a minute, and only when a total changed or the traffic totals were reset. Backed by `~/.urnetwork/lifetime_metrics.json` (atomic writes, 30-second flush throttle, final flush at shutdown). Counters are fed reset-guarded deltas from the live counters: a source counter that restarts contributes zero for that sample. A power loss loses at most one throttle window of deltas.
 
 | Field | Meaning |
 |---|---|
-| `pqe_opens` / `clas_opens` | All-time e2e tunnel opens by key-exchange family. |
-| `contracts_acquired` / `denied` | All-time bandwidth-contract wins/losses. |
+| `post-quantum` / `classical` | All-time end-to-end tunnel opens by key-exchange family. |
+| `contracts_acquired` / `denied` | All-time bandwidth contracts won and lost. |
 | `proxies_recovered` / `lost` | All-time proxy health transitions. |
-| `billable_total` | Cumulative billable bytes ever relayed. |
+| `billable_total` | Billable bytes relayed. The `since` after it dates the traffic total, which a traffic reset can make newer than the first one. |
+| `start approximate, totals include earlier history` | The store was written by an older build, so the real start date is not known. |
 
 ---
 
 ## 🛰️ Transit Hop Visibility (`[relay]`)
 
 ```
-🛰️ [relay] as-hop: clients=27 on 12 proxy(ies) rx=32.5 KB/s tx=8.1 KB/s (bytes we forward for others; tunnels we terminate: 🔐 [pqe], totals: 📈 [traffic])
+🛰️ [relay] as-hop: 27 clients via 12 proxies — 32.5 KB/s in, 8.1 KB/s out
 ```
 
-Emitted on the earning tick only while transit traffic is actively flowing (silent when idle to avoid duplicating `[traffic]`). Reports what this node carries **as an intermediate hop**: client sessions routed through its proxies and their current rates. Distinct identities behind transit hops are unknowable by design (end-to-end encryption) — volume + serving proxies is the honest transit metric.
-
+Printed at most once a minute, only while clients are routed through this node. The rates cover the time since the last line. It counts bytes the node forwards as an intermediate hop. Tunnels that end here are counted by `🔐 [pqe]`.
 
 ---
 
@@ -1480,6 +1530,7 @@ The happy path of a hot swap is shown in [HotSwap](HotSwap#what-you-will-see). T
 ⚠️ [hotswap] Candidate process exited unexpectedly during parent drain!
 ⚠️ [hotswap] Hot-swap already in progress; ignoring duplicate trigger
 ⚠️ [hotswap] Process is already draining; ignoring trigger
+⚠️ [hotswap] proxy reload still in flight after 5s; draining without the quiesce
 ⚠️ [hotswap] Canary did not exit within 5s; terminating canary
 ⚠️ [hotswap] Running under systemd without Type=notify (NOTIFY_SOCKET unset). MainPID update skipped.
 ⚠️ [hotswap-heal] Candidate binary <path> missing execute permission; auto-healing chmod 0755...
@@ -1494,6 +1545,7 @@ The happy path of a hot swap is shown in [HotSwap](HotSwap#what-you-will-see). T
 | `... Aborting handoff; live provider retained` (six variants) | The candidate failed or disconnected at a stage (pre-flight, takeover send, takeover acknowledgement) or ran out of time (pre-flight 20 seconds, acknowledgement 60 seconds). The old provider keeps serving. Nothing is lost; run the update again once the cause is fixed. The parentheses carry the stage and the cause. |
 | `Candidate process exited unexpectedly during parent drain!` | The candidate process ended while the parent was still draining its streams (the drain lasts up to 30 seconds). Check that the unit is still running the provider. |
 | `Hot-swap already in progress` / `Process is already draining` | A second trigger arrived during a swap. It is ignored. |
+| `proxy reload still in flight after 5s` | The old process was in the middle of a proxy reload when it handed over. It waited 5 seconds and went on. No action is needed. |
 | `Docker container detected ... in-place execve` | In a container the process is replaced in place (`syscall.Exec`), so the container stays up. |
 | `Windows detected ... baton handoff` | The Windows variant of the same handoff. |
 | `Canary did not exit within 5s; terminating canary` | The pre-flight canary stuck around and was killed. Informational unless pre-flight also failed. |
@@ -1511,10 +1563,11 @@ The widths of this rule are a temporary choice while the long term design is und
 | `provider-local` | A remote client's traffic in the provider role (outside `Network` mode) targeted the provider host's own public IPv4 interface address (and the whole interface subnet when it is `/28` or narrower), the `/56` around a public IPv6 interface address (a wider IPv6 interface prefix as reported, down to `/48`), an observed public address or a service anycast address. The packet is dropped and the consumer is not reported for abuse. |
 | `provider-local-unknown` | Retained for compatibility and no longer produced. Before the first interface-address read only the observed and anycast addresses are refused. |
 
-The rule logs two lines when the platform refuses the interface-address read, and again when it recovers. Neither names an address, and the warning appears once per unread period:
+The rule logs a line when the interface-address read fails and another when it recovers. A later failed read keeps the last good list and says so. No line names a local address, and the warning appears once per unread period:
 
 ```text
 [security]provider local addresses unreadable, public destinations are allowed until a read succeeds: <error>
+[security]provider local addresses unreadable, keeping the last read: <error>
 [security]provider local addresses readable again, the provider local rule is enforced
 ```
 
@@ -1755,6 +1808,132 @@ the authority document is for runtime %s %d, but the chain runs runtime %s %d: y
 the authority document matches the chain's runtime, %s %d, but this build does not support that runtime for %s: you need a newer provider build, and a different authority document will not help
 ```
 
+
+## 🛡️ Provider Address Guard (`[guard]`)
+
+```
+🛡️ [guard] observed public IPv6 2001:db8::1
+```
+
+The provider learned its public IPv6 address and added it to the rule that keeps other networks off the provider's own addresses. The line prints once per address. No action is needed.
+
+---
+
+## 🔤 DoH Handshake Without a Server Name (`[doh]tls`)
+
+```
+[doh]tls 1.1.1.1: the handshake under cloudflare-dns.com ended before the server's hello (<error>); answered without a name
+[doh]tls 1.1.1.1: the handshake under cloudflare-dns.com ended before the server's hello (<error>), and the retry without a name failed (<error>)
+```
+
+The provider dials a known DNS-over-HTTPS resolver under its operator's name. If the connection ends before the server answers, it tries once without a name. The first line means the retry worked, which often means the network blocks that name. The second means both failed. No action is needed while other resolvers answer.
+
+---
+
+## 🌉 Extender Directory: Platform Location
+
+```
+🌉 [extender] platform location (operator)
+🌉⚠️ [extender] directory platform load err = <error>
+```
+
+The first line means the provider received the platform's location, which it uses to prefer extenders that lie on the path to the platform. The second means the saved copy of that location could not be read. The rest of the extender directory loads as usual. No action is needed.
+
+---
+
+## 📦 DNS Carrier Drops (`[pt]`)
+
+```
+[pt]dropped a datagram, 12 more since the last line: <error>
+[pt]dropped a fragment, 40 more since the last line: <error>
+[pt]read err, retrying, 3 more since the last line: <error>
+[pt]read err = <error>
+[pt]write err = <error>
+```
+
+| Line | Meaning | Action |
+|---|---|---|
+| `dropped a datagram` | An extender's DNS carrier could not send to one client. The datagram is lost and the carrier stays up. At most one line a minute. | Check firewall rules if it repeats all the time. |
+| `dropped a fragment` | A fragment was too large or did not fit with the others. Anyone who can reach the DNS port can cause this. At most one line a minute. | None. |
+| `read err, retrying` | A temporary socket read error. The carrier waits and reads again. | None unless it never stops. |
+| `read err` / `write err` | The carrier stopped on this error. | Check the network and the port. |
+
+---
+
+## 🔐 Provider Command Errors
+
+| Line | Meaning | Action |
+|---|---|---|
+| `[proxy] Error: <error>` | The proxy config could not be saved. | Check the disk space and permissions of the state directory. |
+
+---
+
+## 📱 Lines Only a Client Application Prints
+
+The provider does not turn these paths on. They come from the shared library when an application opens a client with required post-quantum encryption or a multi-client window.
+
+| Line | Meaning |
+|---|---|
+| `[tls]<tag> required post-quantum server TLS config unavailable` | Required mode found no post-quantum TLS configuration and blocked the session. |
+| `[key] cannot build registration: <error>` | The client identity key could not be published. |
+| `[multi]expand create client error = <error>` | A new window candidate could not be created. |
+| `[multi]expand discard stale client` | A candidate built before required mode turned on was dropped. |
+
+---
+
+## 🧭 Subnet 25 Command Output
+
+These lines are printed by one-off commands, not by the running provider.
+
+### `provider head-status`
+
+```
+head tier status
+Client:      0x0123456789abcdef0123456789abcdef
+Head tier:   yes. This node earns in the head tier now.
+Fleet seat:  registered, UID 17.
+Commitment:  published at block 6500000, and it matches this manifest generation.
+Binding:     in effect now, epoch 12 to 20. 5 epochs left before renewal.
+Next:        Nothing to do. Re-sign before epoch 20.
+```
+
+Without `--manifest` the command prints `Head tier:   no. This node has no fleet manifest.` and exits 0. The `Next:` line gives the next action. A binding for an earlier or newer manifest generation or for a seat other than the registered one shows `Head tier:   no.` even if its first epoch is still ahead. If the chain holds a newer binding for this member of a registered fleet, `Next:` names the newer manifest generation and tells you to get the current manifest file and run the command again.
+
+| `Next:` line | Action |
+|---|---|
+| `This node is not a member of the fleet manifest.` | None for this node. |
+| `The fleet seat is not registered.` | Run `provider fleet register`. |
+| `The chain holds a binding for a newer manifest generation than this manifest file.` | Get the current manifest file and run the command again. |
+| `The binding names another fleet seat than the registered one.` | Publish a higher manifest generation with `provider fleet publish`, then run `provider fleet bind`. |
+| `The commitment on chain is not this manifest generation.` | Run `provider fleet publish`. |
+| `The binding was signed for an earlier manifest generation.` / `Not bound yet.` | Run `provider fleet bind`. |
+| `Nothing to do until epoch N.` | Wait. The binding starts at epoch N. |
+| `The binding has ended.` | Run `provider fleet bind` to rejoin. |
+| `Re-sign soon.` | Run `provider fleet bind` with a later `--valid_to_epoch`. It shows when 2 epochs or fewer are left. |
+
+| Error | Action |
+|---|---|
+| `head-status: the manifest could not be read: <error>` | Check the `--manifest` path. |
+| `head-status: <reason>. Run `provider auth` first, or pass --client_id=<hex>.` | Sign in or pass the client ID. |
+| `head-status: <VAR> holds no usable endpoint.` | Set the variable to a comma-separated endpoint list or unset it to use the public list. |
+| `head-status could not read the chain: <error>` | Check the endpoints and the runtime authority flags, then run it again. |
+
+If you omit an endpoint flag, `provider head-status` reports `<VAR> holds no usable endpoint` when the corresponding variable contains only spaces. It uses the public list when that variable is unset or empty.
+
+### `provider claim` before the epoch is final
+
+```
+claim for epoch 12 is not open yet.
+The epoch finalizes at block 6500000, about 2 days after it ends.
+That is about 2026-12-15 08:00 UTC. About 5 days and 3 hours from now.
+claim: the platform refused: <message>
+```
+
+Wait until the date and run `provider claim` again. The block number is exact and the date is an estimate at 12 seconds a block. The date line is left out when the current block cannot be read. When no epoch has finished, the command prints `No epoch has finished yet, so there is nothing to claim.`
+
+`sn-status` prints `Claimable From:  about <date> UTC` under `Subnet Epoch` when it can read the current block and the estimated date is still ahead. `provider sn-status` keeps the coldkey from the last claim when the wallet consent window does not cover the epoch. The `Coldkey source:` line says where the shown coldkey comes from. The Go tool can name the newest consent even when it is outside its epoch window. `login-proof, not paid` means no consent exists. Run `provider wallet sign` in that case.
+
+---
 
 ## Proxy capability scan
 

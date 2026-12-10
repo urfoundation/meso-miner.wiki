@@ -84,6 +84,8 @@ provider claim --store-client=direct --epoch=<epoch>
 
 To submit it yourself, add `--rpc=<rpc_url> --key_file=<path>`. Add `--dry-run` to check without sending. `provider snclaim` is a low-level tool that takes the calldata (`provider snclaim --help` lists its commands, including `v2 status`, `v2 claim` and `v2 check`).
 
+When the epoch is not final yet, `provider claim` says so in plain words. It names the epoch, its finalize block and the date that block is expected at 12 seconds a block, then the time from now. The block number is exact and the date is an estimate. Run the command again after that time.
+
 ## bind-head and unbind-head (old head-tier path)
 
 `provider bind-head` and `provider unbind-head` are the head-tier path from before the `provider fleet` group. They are still in the binary, with their own `--key_file` flow, but **do not use them for new work**. Use `provider fleet` ([Fleet](https://github.com/urfoundation/meso-miner/wiki/Bittensor-Fleet)). Their grammar is in `provider --help`:
@@ -93,26 +95,33 @@ provider bind-head --manifest=<file> --hotkey_seed_file=<file> --valid_from_epoc
 provider unbind-head --manifest=<file> --effective_epoch=<n> [--client_id=<hex16>] [--client_seed_file=<file>] [--rpc=<rpc_url>]... [--key_file=<key_file>] [--dry-run]
 ```
 
+## Check head-tier status
+
+Run `provider head-status --manifest=<path>`. Pass `--client_id` to select a node. Otherwise the command uses the saved client ID. A binding for an earlier or newer manifest generation or for another seat shows `Head tier:   no.` even if its first epoch is still ahead. If the chain has a newer binding for a member of a registered fleet, `Next:` asks you to get the current manifest file and run the command again.
+
 ## The status dashboard (`sn-status`)
 
 Optional. It is a read-only summary:
 
 ```bash
-urnet-tools sn-status          # systemd installs; in Docker: docker exec <container> provider sn-status
+urnet-tools sn-status
 urnet-tools sn-status --json
 ```
 
-Look for the `Wallet consent` line. A green line with your address and "in effect now" is what you want. Example shape, with placeholder values:
+In Docker, run `docker exec <container> urnet-tools sn-status` for the same dashboard. Look for the `Wallet consent` line. A green line with your address and "in effect now" is what you want. Example shape, with placeholder values:
 
 ```text
   Provider:         urnetwork.service (State: /var/lib/urnetwork)
   Wallet consent:   5... (epochs N through M, in effect now)
   Subnet Epoch:     #<epoch>
+  Claimable From:   about <date> UTC
   Contract:         0x... (Chain ID: 964)
 ```
 
+When the epoch route publishes a settlement rpc url, `sn-status` also dates the current epoch's payout: under `Subnet Epoch` it prints `Claimable From: about <date>`. The block numbers are exact and the date is an estimate at 12 seconds a block. The line is also left out when the block read fails or the estimated date has already passed, and nothing else changes. The JSON document has the same value as `claimable_from`.
+
 > [!NOTE]
-> The "Global Rank" and tier lines on this screen are the URnetwork **bandwidth leaderboard**. They are **not** head-tier eligibility and have nothing to do with the Top 200 seats. Ignore them for Bittensor purposes. Trust the `Wallet consent` line over the `Coldkey (SS58)` line.
+> The "Global Rank" and tier lines on this screen describe the URnetwork bandwidth leaderboard. The head-tier status is separate. The `Coldkey source` line says where the coldkey came from. `provider sn-status` keeps the coldkey from the last claim when the wallet consent window does not cover the epoch. The Go `urnet-tools sn-status` command gives consent priority even outside its window. A login-proof wallet fills in only when another source has supplied no coldkey.
 
 ## FAQ
 
