@@ -2,6 +2,13 @@
 
 This page keeps the copy-paste Docker examples from the README in one place. Use either `docker run` or Docker Compose, depending on how you prefer to manage containers.
 
+## Supported Architectures
+
+The published Docker image (`ghcr.io/urfoundation/meso-miner`) supports `linux/amd64` and `linux/arm64` only.
+
+- **`linux/arm/v6`** is not built because `.github/workflows/release.yml` ships no ARMv6 provider binary.
+- **`linux/arm/v7` (arm32)** is not built as a Docker image. Although `.github/workflows/release.yml` publishes standalone `linux/arm` (`GOARM=7,softfloat`) provider and tool binaries (`urnetwork-provider-<tag>-linux-arm.tar.gz`, `urnet-tools-linux-arm`, and `urnet-docker-linux-arm`), `Dockerfile` does not map `TARGETVARIANT` to `GOARM` and the container runtime scripts (`provider_common.sh`, `pelican_panel.sh`, `urnet-tools.sh`, and `start_update.sh`) support `amd64` and `arm64` only. Operators on 32-bit ARMv7 Linux hosts should use the native Linux installer (`scripts/Provider_Install_Linux.sh`).
+
 ## 🛠️ Managing Containers with `urnet-docker`
 
 > [!IMPORTANT]
@@ -16,6 +23,8 @@ curl -fSsL https://raw.githubusercontent.com/urfoundation/meso-miner/refs/heads/
 # installs /usr/local/bin/urnet-docker (or ~/.local/bin when not root)
 ```
 
+The installer also creates `urtop` and `urlogs` symlinks beside `urnet-docker` that dispatch to `urnet-docker top` and `urnet-docker logs`. If `urtop` or `urlogs` already exists and points elsewhere (for example to a systemd `urnet-tools` installation), the installer keeps the existing link and prints a short note. Running the installer with `--uninstall` removes `urnet-docker` and only the `urtop` and `urlogs` links that point to `urnet-docker`.
+
 The tool is self-updating afterwards:
 
 ```sh
@@ -24,11 +33,24 @@ urnet-docker update --unit urfix     # update a provider container in place (no 
 urnet-tools self-update              # same, for the process/systemd tool
 ```
 
-Common host-side commands. `urnet-docker` forwards `direct`, `usage`, `rename`, `sn-status`, `top`, `proxy paste` and `proxy audit` to the Go client inside the image. The shell wrapper still owns the commands it already implemented.
+Common host-side commands. `urnet-docker` forwards `direct`, `usage`, `rename`, `sn-status`, `top`, `show-ip`, `history`, `metrics`, `config`, `diag`, `proxy paste`, `proxy audit` and `proxy scan` to the Go client inside the image. The shell wrapper still owns the commands it already implemented.
 
 Inside the container, `urnet-tools` routes these commands to the Go client: `top`, `direct` (and its `on`, `off` and `status` actions), `usage`, `sn-status`, `rename`, `show-ip`, `history`, `metrics`, `proxy paste` and `proxy audit`. Every other command the container supports runs through the shell wrapper. `urnet-tools help` lists the commands the container serves, and `urnet-tools help <command>` prints the Go client page for one command. A Go-only command with no `urnet-docker` subcommand of its own still runs through the host tool, for example `urnet-docker exec -- urnet-tools show-ip status`.
 
-`urnet-tools` inside the container takes the Go client's target flags (`--unit`, `--user`, `--network`, `--network-id`, `--state-dir`, `--pid`) only on the commands the Go client runs. The container has one provider, so those flags are refused on the wrapper commands instead of being dropped, with one line that names the flag. `--interval` refreshes the Go `top` view and is refused on a wrapper command under that name. Give an option of the command after the command: `urnet-tools update --tag <tag>`, `urnet-tools idle-update --window 600`.
+- `top`
+- `direct` (and its `on`, `off` and `status` actions)
+- `usage`, `sn-status`, `rename`, `show-ip`, `history`, `metrics`, `config` and `diag`
+- `proxy paste`, `proxy audit` and `proxy scan`
+
+Host-only commands that do not apply inside a container (`reinstall`, `uninstall`, `auto-start`, `auto-update`, `wallet`, `hotswap`, `extender` and `ramlogs`) return a clear refusal in `urnet-docker` that names the Docker alternative to use instead.
+
+Every other command the container supports runs through the shell wrapper. `urnet-tools help` lists the commands the container serves. `urnet-tools help <command>` prints the Go client page for one command. A Go-only command with no `urnet-docker` subcommand of its own still runs through the host tool, for example `urnet-docker exec -- urnet-tools show-ip status`.
+
+`urnet-tools` inside the container takes the Go client's target flags (`--unit`, `--user`, `--network`, `--network-id`, `--state-dir` and `--pid`) only on the commands the Go client runs. The container has one provider, so the wrapper commands refuse those flags instead of dropping them. The refusal is one line that names the flag.
+
+`--interval` refreshes the Go `top` view. A wrapper command refuses it under that name. Give an option of a command after the command, for example `urnet-tools update --tag <tag>` or `urnet-tools idle-update --window 600`.
+
+Common host-side commands:
 
 ```sh
 urnet-docker providers                          # list provider containers
@@ -36,6 +58,7 @@ urnet-docker status --unit urfix                # status of one container
 urnet-docker proxy add --unit urfix ~/p.txt     # add proxies from host (or URL)
 urnet-docker proxy paste --unit urfix < p.txt   # stream raw proxies from stdin
 urnet-docker proxy trim --unit urfix 500        # hold running proxies at cap (A-F worst first)
+urnet-docker proxy scan --unit urfix            # scan proxies in the container
 urnet-docker proxy refresh --unit urfix         # reload proxies without restart
 urnet-docker restart --unit urfix               # restart a container
 urnet-docker logs --unit urfix 100              # stream logs (RAMLOGS-aware)
