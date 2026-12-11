@@ -2,7 +2,13 @@
 
 Every provider can serve Prometheus metrics at `/metrics`. The `monitoring/` bundle runs Prometheus and Grafana with a ready-made dashboard, so you can watch a whole fleet from one page.
 
-It takes two steps: turn metrics on at each provider, then start the bundle on any machine that can reach them.
+It takes two steps: confirm metrics is on at each provider (it is on by default, and `urnet-tools metrics on` turns it back on after an `off`), then start the bundle on any machine that can reach them.
+
+## Billable packet metrics
+
+`urnet_billable_packets_total{dir="rx"}` and `urnet_billable_packets_total{dir="tx"}` count observed billable IP packets received and sent by the provider. They reset on restart. These counts do not include all socket traffic.
+
+The aggregate byte and packet counters retain observed values when a proxy leaves. Traffic from a proxy that both appears and leaves between scrapes can be missed. They reset on process restart. Use the lifetime metrics for persistent totals.
 
 ## IPv4 versus IPv6 metrics
 
@@ -248,9 +254,9 @@ The snapshot carries `proxies.scan` with running, started, checked, total and re
 | `urnet_tls_hello_info` | gauge | `hello`, `chrome_version` | Always 1. `hello` is the mode the provider selected (`chrome` or `go`). Normal and resilient dials fall back to Go's hello for a configuration the Chrome hello cannot carry, and the direct health probe always uses Go's hello, so the gauge shows the setting and not the hello of every connection. `chrome_version` is the Chrome release the Chrome profile follows, which shows how old the profile is |
 | `urnet_uptime_seconds` | gauge | | Provider uptime |
 | `urnet_process_start_time_seconds` | gauge | | Unix time the current provider process started |
-| `urnet_billable_bytes_total` | counter | `direction` | Billable bytes, all proxies, persisted across restarts |
+| `urnet_billable_bytes_total` | counter | `direction` | Observed billable bytes across proxies in this process |
 | `urnet_billable_packets_total` | counter | `dir` | Billable IP packets across registered proxies by direction. Counts reset on restart |
-| `urnet_bytes_total` | counter | `direction` | All bytes, all proxies, persisted across restarts |
+| `urnet_bytes_total` | counter | `direction` | Observed bytes across proxies in this process |
 | `urnet_clients_active` | gauge | | Active clients, all proxies |
 | `urnet_connections_active` | gauge | | Active connections |
 | `urnet_transport_frames_total` | counter | `mode`, `dir` | Payload frames carried by each platform transport mode (`h1`, `h1_websocket`, `h1_plus`, `h3`, `h3dns`, `h3dnspump`) per direction. The `h1` total is the sum of `h1_websocket` and `h1_plus`. Keepalives and speed or latency echoes are excluded, persisted across restarts |
@@ -321,7 +327,7 @@ The snapshot carries `proxies.scan` with running, started, checked, total and re
 | `urnet_proxy_clients` | gauge | `proxy` | Active clients per proxy |
 | `urnet_proxy_session_age_seconds` | gauge | `proxy` | Length of the current client presence window per proxy |
 | `urnet_proxies_known` | gauge | | Proxies in the provider's proxy state |
-| `urnet_proxy_grades` | gauge | `tier` | Proxies by grade |
+| `urnet_proxy_grades` | gauge | `tier` | Proxies by grade: A, B, C, D, F, pending or ungraded. Pending takes precedence over a previous grade. |
 | `urnet_proxy_health` | gauge | `status` | Proxies by recorded health |
 | `urnet_proxy_graded_recent` | gauge | | Proxies graded in the last hour |
 | `urnet_proxy_graded_stale` | gauge | | Proxies with an older grade |
@@ -332,10 +338,11 @@ The snapshot carries `proxies.scan` with running, started, checked, total and re
 | `urnet_proxy_ipv6_udp_proxies` | gauge | `state` | Online IPv6 proxies by cached UDP relay result: `yes`, `no`, `unknown` |
 | `urnet_proxy_ipv6_probes_total` | counter | | Number of proxy IPv6 capability probes run |
 | `urnet_proxy_udp_proxies` | gauge | `state` | Online proxies by cached UDP check result: `ok`, `no_relay`, `mismatch`, `unknown`, `unchecked` |
-| `urnet_url_proxy_grades` | gauge | `tier` | URL-sourced proxies by grade |
+| `urnet_url_proxy_grades` | gauge | `tier` | URL-sourced proxies by grade: A, B, C, D or F. The URL cache does not store pending status. |
 | `urnet_url_proxy_ungraded` | gauge | | URL-sourced proxies not yet graded |
 | `urnet_contracts_total` | counter | `result` | Contract outcomes since start, persisted across restarts |
-| `urnet_errors_total` | counter | `category` | Errors since start, persisted across restarts |
+| `urnet_errors_total` | counter | `category` | Process-local error events. `transport` counts failed platform dials; `auth` counts failed provider authentication attempts; `worker` counts unexpected supervised loop exits; `control_socket` counts failed control socket starts. The reserved `ip`, `proxy` and `webrtc` categories have no producers here. |
+| `urnet_auth_outcomes_total` | counter | `result` | Provider authentication calls by `ok`, `rejected`, `rate_limited` or `error`. Reused identities count as `ok`; retries are counted separately. |
 | `urnet_doh_failures_total` | counter | | DNS-over-HTTPS failures, persisted across restarts |
 | `urnet_sessions_pqe` | gauge | | Active post-quantum sessions |
 | `urnet_sessions_classical` | gauge | | Active classical sessions |
@@ -392,6 +399,21 @@ An extender host exports one series per carrier (`tcp-443`, `udp-443`, `udp-4053
 | `urnet_extender_carrier_refused_total` | counter | `carrier`, `stage` | Refusals by carrier and the stage that refused them |
 | `urnet_extender_carrier_bytes_total` | counter | `carrier`, `direction`, `family` | Bytes this extender relayed by carrier, direction and family (`v4`, `v6`). `direction="ingress"` is from clients and `egress` is to clients. These are relayed bytes, not earnings: the network credits contracts |
 | `urnet_extender_carrier_connections` | gauge | `carrier`, `family` | Connections this extender is relaying now by carrier and family (`v4`, `v6`) |
-| `urnet_extender_dns53_state` | gauge | `state` | 1 for the current state of dns port 53 (`bound`, `address_already_in_use`, `permission_denied`, `unknown`, `disabled`, `pending`, `not_requested`) |
-| `urnet_gossip_dial_attempts_total` | counter | - | Outgoing gossip peering calls since the extender role started |
-| `urnet_gossip_dial_failures_total` | counter | `class` | Failed outgoing gossip peering calls by error class (`timeout`, `refused`, `canceled`, `backoff`, `no_addrs`, `gated`, `other`) since the extender role started |
+| `urnet_extender_dns53_state` | gauge | `state` | DNS port 53 state: bound, disabled, address_in_use, permission_denied, unknown, not_requested, pending |
+| `urnet_gossip_dial_attempts_total` | counter | `mesh` | Extender gossip peering dial attempts |
+| `urnet_gossip_dial_failures_total` | counter | `class` | Failed outgoing gossip peering calls by error class (`timeout`, `refused`, `canceled`, `backoff`, `no_addrs`, `gated`, `other`) |
+| `urnet_proxy_udp_proxies` | gauge | `state` | Online proxies by UDP relay coverage state: ok, no-relay, exit-mismatch, unknown |
+
+`urnet_client_limit_closes_total` counts platform connection closes caused by the client limit, including closes for superseded declarations.
+
+`urnet_client_limit_held_clients` counts live clients with an active hold. `urnet_client_limit_hold_remaining_seconds` is the longest remaining live hold, or zero when none are active. Persisted holds for clients that are not currently registered are excluded.
+
+`urnet_proxy_udp_circuit{state}` counts live proxy slots whose UDP circuit is `ok`, `failed`, or `unchecked`. It does not include the direct slot.
+
+The process-local `urnet_h3_connect_failure_detail_total` counter breaks H3,
+WhoDis and DNS pump connection failures down by `mode`, `stage` and `reason`.
+Stages are `setup`, `resolve`, `dial` and `auth`. The dial stage includes socket
+setup, translation and QUIC. With early QUIC dialing, auth can also include a
+handshake failure. Reasons are `timeout`, `canceled` and `other`. The counter
+uses the same exclusions as the existing connect failure count. It resets when
+the process restarts and does not contain addresses or error messages.
