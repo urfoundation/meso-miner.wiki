@@ -704,7 +704,7 @@ Lines tagged `[extender]` are mirrored into the important buffer. Outcomes (star
 🌉 [extender] created identity key /home/user/.urnetwork/.provider.extender.key (0600)
 ```
 
-- TCP 443 is the one port the platform requires. With it down the role opens no other port (as upstream does: nothing else could be used, since the host is **not listed** and gets no clients), and the activation waits (it does not fail). `CANNOT USE tcp 443` says so in full the first time, names what holds the port when the host will tell it (`ss`; a process owned by another user may show no name), and gives the next retry time. `STILL BLOCKED` repeats at most every 30 minutes with the retry count. When the port comes free, `tcp 443 is bound again` follows, and the platform is asked within a few minutes.
+- TCP 443 is the one port the platform requires. With it down the role opens no other port (as upstream does: nothing else could be used, since the host is **not listed** and gets no clients), and the activation waits (it does not fail). `CANNOT USE tcp 443` says so in full the first time, names what holds the port when the host will tell it (`ss`; a process owned by another user may show no name), and gives the next retry time. `STILL BLOCKED` repeats at most every 30 minutes with the retry count. When the port comes free, `tcp 443 is bound again` follows, and the platform is asked within a few minutes. After tcp 443 has been blocked for more than 15 minutes, the main `❤️ [health] Verdict:` line ends with one clause, for example `Extender not listed: tcp 443 held by caddy (pid 894) for 1h20m.`, and the `Extender` row of `urnet-tools status` reads `unavailable: not listed, tcp 443 held by caddy (pid 894) for 1h20m`. The clause names the holder when the host tells it, and says `blocked` when it does not. It is absent while the extender is off.
 - A permission error on 443 adds the fix to the line: give the binary `cap_net_bind_service` (`sudo setcap cap_net_bind_service=+ep <binary>`) or run as root. The installer and `urnet-tools update` apply it.
 - `forwards allowed for N hosts` counts the allow list: the platform's own hosts (always) plus any in `URNETWORK_EXTENDER_ALLOWED_HOSTS`. The platform's proof forwards a request to its own API through the extender, so an empty list could never be listed. `🌉⚠️ no forward hosts configured` only appears if the provider's API address could not be read.
 - State lines after the first are logged only when something changes, as `<state> — <note>`. `tcp_unavailable`, `unavailable` and `error` carry `🌉❌`.
@@ -858,7 +858,7 @@ steps.
 In addition to the main `[health]` line, when running with a proxy list the provider emits proxy health lines:
 
 ```
-[health][proxies] up=1193 dead=4 degraded=3 recovered=5 lost=0 lifetime_recovered=51 lifetime_lost=39
+[health][proxies] up=1193 dead=4 degraded=3 recovered=5 lost=0 lifetime_recovered=51 lifetime_lost=39 held=0 (since-start 2026-11-03 01:20 UTC)
 [health][proxies] dead: proxy[112] (203.0.113.11:1081), proxy[266] (203.0.113.14:1081), ... (+2 more)
 [health][proxies] degraded: proxy[49] (203.0.113.16:1081), proxy[1037] (203.0.113.17:1081), proxy[660] (98.76.54.32:1081)
 ```
@@ -872,6 +872,18 @@ Held identities wait for the platform limit on concurrent clients and appear sep
 | `degraded` | Proxies that worked before but are currently down. |
 | `recovered` / `lost` | Down->up and up->down transitions since the last heartbeat. |
 | `lifetime_recovered` / `lifetime_lost` | Cumulative transition counts since process start. |
+| `held` | Slots that wait on the platform's concurrent client limit. They are neither up nor down, and they are not a proxy fault. The field comes after the older ones, so a parser of the leading fields keeps working. |
+| `since-start` | Local time the process started, which those lifetime counts are measured from. |
+
+The one-line `❤️ [health] Verdict:` that follows counts held slots in its total and names them:
+
+```
+❤️ [health] Verdict: healthy — 1000 of 2000 proxies up and earning, 1000 of 2000 on a platform client limit hold (not a proxy fault, the first lifts at 14:05).
+❤️ [health] Verdict: held — all 7 proxies are on a platform client limit hold (not a proxy fault), the first lifts at 14:05; nothing can earn until it lifts.
+❤️ [health] Verdict: down — none of the 5 proxies is up; nothing can earn. 3 of 5 on a platform client limit hold (not a proxy fault).
+```
+
+With no held slots the wording is the same as before. When nothing is up and slots are held, the `[profit]` line gives `reason=held` and not `reason=no_proxies`.
 
 - The detail lines are capped at 50 entries in stdout (shows `... (+N more)` when truncated).
 - A complete, uncapped history is mirrored to `proxy_health.state` and `proxy_health.log` (default `~/.urnetwork`).
@@ -1105,7 +1117,7 @@ A fast, focused answer to **"are we earning right now, and if not, why?"**, emit
 | Field | Meaning |
 |---|---|
 | `earning` | `yes` if billable bytes moved in the last interval, else `no`. |
-| `reason` | Why not earning (`-` while earning): `warmup` (still ramping up), `no_proxies` (none up), `idle` (proxies up but no clients matched), `no_traffic` (clients present but no billable bytes moved). |
+| `reason` | Why not earning (`-` while earning): `warmup` (still ramping up), `held` (nothing is up and slots wait on a platform client limit hold, which is not a proxy fault), `no_proxies` (none up), `idle` (proxies up but no clients matched), `no_traffic` (clients present but no billable bytes moved). |
 | `clients` | End-user relay sessions active across all proxies right now. |
 | `rate` | Aggregate billable throughput since the previous tick. |
 | `proxies_up` | Proxies whose platform transport is currently live. |
